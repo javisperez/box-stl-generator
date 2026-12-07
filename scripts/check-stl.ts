@@ -11,7 +11,7 @@
 // same shape textToJscadGeometry produces) because the real text path needs a
 // browser canvas.
 
-import { primitives, booleans, transforms } from '@jscad/modeling'
+import { primitives, booleans, transforms, measurements, geometries } from '@jscad/modeling'
 import {
   BoxParams,
   LID_PATTERNS,
@@ -23,6 +23,14 @@ import {
   generateBaseplate,
   applyGridfinity,
   generateLidHingeKnuckles,
+  generateStackPegs,
+  generateInstalledPegs,
+  builtinPegHeight,
+  stackPockets,
+  stackFoot,
+  stackFootPitch,
+  STACK_FOOT_ANGLE,
+  generateStackFoot,
 } from '../src/utils/boxGenerator'
 import { DEFAULTS } from '../src/utils/projectStorage'
 import { prepareTrianglesForExport } from '../src/utils/stlExporter'
@@ -66,7 +74,57 @@ interface Check {
   build: () => any[] // the geometry list a single exported STL contains
 }
 
+const stacked: BoxParams = { ...base, includeLid: true, stackPockets: true }
+const nested: BoxParams = { ...stacked, stackMethod: 'foot' }
+
 const checks: Check[] = [
+  { name: 'stack · box with pockets', build: () => [generateBox(stacked)] },
+  { name: 'stack · lid with pockets', build: () => [generateLid(stacked)] },
+  { name: 'stack · press-in pegs', build: () => [generateStackPegs(stacked)] },
+  { name: 'stack · press-in pegs, shallow, no clearance', build: () => [generateStackPegs({ ...stacked, wallThickness: 1.5, stackPegClearance: 0 })] },
+  { name: 'stack · pegs seated in the lid (preview)', build: () => [generateInstalledPegs(stacked)] },
+  { name: 'stack · lid with built-in pegs', build: () => [generateLid({ ...stacked, stackPegStyle: 'builtin' })] },
+  {
+    name: 'stack · built-in pegs, chamfer + pattern + text',
+    build: () => [generateLid({ ...stacked, stackPegStyle: 'builtin', wallThickness: 3, chamferSize: 2, lidPattern: 'hexagons', lidText: 'H' }, syntheticTextGeometry(stacked.lidTextDepth))],
+  },
+  {
+    name: 'stack · hinged lid with built-in pegs',
+    build: () => {
+      const p: BoxParams = { ...stacked, stackPegStyle: 'builtin', includeHinge: true }
+      return [generateLid(p), generateLidHingeKnuckles(p)]
+    },
+  },
+  {
+    name: 'stack · box, chamfer + pattern + dividers',
+    build: () => [generateBox({ ...stacked, wallThickness: 3, chamferSize: 2, boxPattern: 'hexagons', divisionsX: [50], divisionsZ: [40] })],
+  },
+  {
+    name: 'stack · lid, chamfer + pattern',
+    build: () => [generateLid({ ...stacked, wallThickness: 3, chamferSize: 2, lidPattern: 'triangles' })],
+  },
+  {
+    name: 'stack · lid, text engraved',
+    build: () => [generateLid({ ...stacked, lidText: 'H' }, syntheticTextGeometry(stacked.lidTextDepth))],
+  },
+  {
+    name: 'stack · hinged lid + insert rim',
+    build: () => {
+      const p = { ...stacked, includeHinge: true, hingeInsertDepth: 4 }
+      return [generateLid(p), generateLidHingeKnuckles(p)]
+    },
+  },
+  ...(['width', 'depth'] as const).map(o => ({
+    name: `sleeve · 3 drawers along ${o} + pattern + text`,
+    build: () => {
+      const p: BoxParams = { ...base, includeLid: true, lidStyle: 'sleeve', sleeveAxis: o, sleeveDrawers: 3, lidPattern: 'hexagons' }
+      return [generateSleeve(p, syntheticTextGeometry(p.lidTextDepth))]
+    },
+  })),
+  {
+    name: 'sleeve · 5 drawers plain',
+    build: () => [generateSleeve({ ...base, includeLid: true, lidStyle: 'sleeve', sleeveDrawers: 5 })],
+  },
   { name: 'box · plain', build: () => [generateBox(base)] },
   {
     name: 'box · dividers + chamfer',
@@ -342,6 +400,15 @@ const checks: Check[] = [
       return [generateLid(p), generateLidHingeKnuckles(p)]
     },
   },
+  { name: 'stack foot · box + foot', build: () => [generateBox(nested), generateStackFoot(nested)] },
+  { name: 'stack foot · dividers + chamfer + pattern', build: () => {
+    const p: BoxParams = { ...nested, divisionsX: [30, 70], divisionsZ: [50], chamferSize: 1.5, boxPattern: 'hexagons', boxPatternFloor: true }
+    return [generateBox(p), generateStackFoot(p)]
+  } },
+  { name: 'stack foot · thin walls, lowered dividers', build: () => {
+    const p: BoxParams = { ...nested, wallThickness: 1, divisionsX: [50], dividerHeight: 8 }
+    return [generateBox(p), generateStackFoot(p)]
+  } },
   {
     name: 'gridfinity · bin 2×1 (body + feet)',
     build: () => {
@@ -380,6 +447,33 @@ const checks: Check[] = [
       return [generateSleeve(p)]
     },
   },
+  ...(['depth', 'width'] as const).map((o) => ({
+    name: `box · drawer pull along ${o} + dividers + wall/divider pattern + finger slots`,
+    build: () => [generateBox({
+      ...base, includeLid: true, lidStyle: 'sleeve' as const, sleeveAxis: o, chamferSize: 2,
+      divisionsX: [50], divisionsZ: [12, 50], boxPattern: 'hexagons' as const, boxPatternDividers: true,
+      fingerSlotAxes: 'both' as const, fingerSlotDepth: 8,
+    })],
+  })),
+  {
+    name: 'box · drawer pull, plain',
+    build: () => [generateBox({ ...base, includeLid: true, lidStyle: 'sleeve' as const })],
+  },
+  // The newer patterns through everything that takes one, around every exclusion
+  ...(['honeycomb', 'diagonal'] as const).flatMap((pattern) =>
+    [[3, 2], [8, 3], [13.5, 2.5]].map(([size, spacing]): Check => ({
+      name: `all parts · ${pattern} ${size}/${spacing} + dividers, slots, drawer pull, text`,
+      build: () => {
+        const p: BoxParams = {
+          ...base, includeLid: true, lidStyle: 'sleeve', chamferSize: 1.5, divisionsX: [50], divisionsZ: [35],
+          boxPattern: pattern, boxPatternSize: size, boxPatternSpacing: spacing, boxPatternDividers: true,
+          lidPattern: pattern, lidPatternSize: size, lidPatternSpacing: spacing,
+          fingerSlotAxes: 'x', fingerSlotDepth: 12,
+        }
+        const text = syntheticTextGeometry(p.lidTextDepth)
+        return [generateBox(p), generateSleeve(p, text), generateLid({ ...p, lidStyle: 'lid' }, text)]
+      },
+    }))),
   {
     name: 'sleeve · plain + cutout',
     build: () => [generateSleeve({ ...base, includeLid: true, lidStyle: 'sleeve' })],
@@ -476,6 +570,143 @@ const layoutChecks: LayoutCheck[] = [
       const hinged = JSON.stringify(generateBox({ ...p, includeHinge: true }))
       const plain = JSON.stringify(generateBox({ ...p, includeHinge: false }))
       return hinged !== plain ? null : 'hinged box has the same back wall as an unhinged one'
+    },
+  },
+  {
+    name: 'stacking pockets remove four pockets from the box and from the lid, at matching places',
+    run: () => {
+      const volume = (g: any) => validateTriangles(prepareTrianglesForExport([g])).volumeMm3
+      const off = { ...stacked, stackPockets: false }
+      const pockets = stackPockets(stacked)!
+      // 32-sided pocket
+      const expected = 4 * 16 * Math.sin(Math.PI / 16) * pockets.radius ** 2 * pockets.depth
+      const box = volume(generateBox(off)) - volume(generateBox(stacked))
+      const lid = volume(generateLid(off)) - volume(generateLid(stacked))
+      return Math.abs(box - expected) < 0.5 && Math.abs(lid - expected) < 0.5
+        ? null : `expected ${expected.toFixed(1)}, box ${box.toFixed(1)}, lid ${lid.toFixed(1)}`
+    },
+  },
+  {
+    name: 'built-in pegs add four pegs to the lid, sticking out of its top face and shorter than the pocket',
+    run: () => {
+      const report = (p: BoxParams) => prepareTrianglesForExport([generateLid(p)])
+      const p: BoxParams = { ...stacked, stackPegStyle: 'builtin' }
+      const { depth } = stackPockets(p)!
+      const h = builtinPegHeight(p)
+      const z = Math.min(...measurements.measureBoundingBox(generateLid(p) as any).map((c: number[]) => c[2]))
+      const added = validateTriangles(report(p)).volumeMm3 - validateTriangles(report({ ...p, stackPockets: false })).volumeMm3
+      return h > 0 && h < depth && Math.abs(z - (-p.wallThickness - h)) < 0.001 && added > 0 && generateStackPegs(p) === null
+        ? null : `height ${h}, pocket ${depth}, lowest ${z}, added ${added.toFixed(1)}`
+    },
+  },
+  {
+    name: 'seated press-in pegs protrude less than the floor pocket is deep',
+    run: () => {
+      const { depth } = stackPockets(stacked)!
+      const zs = generateInstalledPegs(stacked)!.polygons.flatMap((q: any) => q.vertices.map((v: number[]) => v[2]))
+      const out = -stacked.wallThickness - Math.min(...zs)
+      const inside = Math.max(...zs) <= -stacked.wallThickness + depth + 1e-9
+      return out > 0 && out < depth && inside ? null : `protrudes ${out}, pocket ${depth}, inside ${inside}`
+    },
+  },
+  {
+    name: 'stacking is ignored for sleeves, open boxes, Gridfinity and too-thin walls',
+    run: () => {
+      const none = [
+        { ...stacked, lidStyle: 'sleeve' as const }, { ...stacked, includeLid: false },
+        { ...stacked, gridfinity: true }, { ...stacked, wallThickness: 1 },
+      ].every(p => stackPockets(p) === null)
+      return none ? null : 'pockets were laid out where they should not be'
+    },
+  },
+  {
+    name: 'a nesting box keeps its total height, adds no pockets or pegs and leaves the lid unchanged',
+    run: () => {
+      const foot = stackFoot(nested)!
+      const zs = [generateBox(nested), generateStackFoot(nested)].flatMap((g: any) => g.polygons.flatMap((q: any) => q.vertices.map((v: number[]) => v[2])))
+      const span = Math.max(...zs) - Math.min(...zs)
+      const sameLid = JSON.stringify(generateLid(nested)) === JSON.stringify(generateLid({ ...nested, stackPockets: false }))
+      return foot && Math.abs(span - nested.height) < 0.001 && stackPockets(nested) === null && generateStackPegs(nested) === null && sameLid
+        ? null : `span ${span}, height ${nested.height}, same lid ${sameLid}`
+    },
+  },
+  {
+    name: 'a stacked box clears the walls and full-height dividers of the box below, and rests on its rim',
+    run: () => {
+      for (const extra of [{}, { divisionsX: [30], divisionsZ: [60] }, { chamferSize: 1.5, divisionsX: [50] }, { wallThickness: 1.2, divisionsX: [50] }, { divisionsX: [50], dividerHeight: 10 }]) {
+        const p: BoxParams = { ...nested, ...extra }
+        const solid = (g: any) => g.transforms ? g : geometries.geom3.create(g.polygons)
+        const body = solid(generateBox(p)), foot = solid(generateStackFoot(p))
+        const pitch = stackFootPitch(p)
+        const overlap = (dz: number) => measurements.measureVolume(booleans.intersect(body, translate([0, 0, dz], foot))) as number
+        // Just above the resting height nothing touches; just below, the flare bites into the rim
+        const clear = overlap(pitch + 0.02), pressed = overlap(pitch - 0.3)
+        if (Math.abs(clear) > 0.01 || pressed < 0.5) return `${JSON.stringify(extra)}: clear ${clear.toFixed(3)}, pressed ${pressed.toFixed(3)}`
+      }
+      return null
+    },
+  },
+  {
+    name: 'the stacking foot has no underside shallower than its print angle (no supports, no flat bridges)',
+    run: () => {
+      const limit = Math.cos(((STACK_FOOT_ANGLE - 0.5) * Math.PI) / 180) // largest |normal z| of a downward face
+      for (const extra of [{}, { divisionsX: [40], divisionsZ: [50] }, { chamferSize: 0.5 }, { chamferSize: 2, divisionsX: [30, 70] }, { wallThickness: 4, divisionsZ: [50] }, { wallThickness: 1.2, divisionsX: [50] }]) {
+        const p: BoxParams = { ...nested, ...extra }
+        const bed = -p.height / 2
+        let flat = 0
+        for (const { v1, v2, v3 } of prepareTrianglesForExport([generateStackFoot(p)])) {
+          const u = [0, 1, 2].map(i => v2[i] - v1[i]), w = [0, 1, 2].map(i => v3[i] - v1[i])
+          const n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]]
+          const length = Math.hypot(...n)
+          const onBed = Math.max(v1[2], v2[2], v3[2]) < bed + 1e-6
+          if (!onBed && -n[2] / length > limit) flat += length / 2
+        }
+        // Slivers where a chamfered corner turns sharp are far below a printable size
+        if (flat > 0.5) return `${JSON.stringify(extra)}: ${flat.toFixed(2)} mm² of shallow underside`
+      }
+      return null
+    },
+  },
+  {
+    name: 'the foot is ignored for hinged lids, sleeves, Gridfinity and boxes too short for it',
+    run: () => {
+      const none = [
+        { ...nested, includeHinge: true }, { ...nested, lidStyle: 'sleeve' as const },
+        { ...nested, gridfinity: true }, { ...nested, height: 8 }, { ...nested, stackPockets: false },
+      ].every(p => stackFoot(p) === null)
+      return none ? null : 'a foot was added where it should not be'
+    },
+  },
+  {
+    name: 'a 3-drawer sleeve removes three full cavities (shelves stay solid)',
+    run: () => {
+      const p: BoxParams = { ...base, includeLid: true, lidStyle: 'sleeve', sleeveCutout: false, sleeveDrawers: 3 }
+      const { wallThickness: wt, sleeveTolerance: tol } = p
+      const iw = p.width + 2 * tol, cd = p.depth + tol, ch = p.height + 2 * tol
+      const expected = (iw + 2 * wt) * (cd + wt) * (3 * ch + 4 * wt) - 3 * iw * cd * ch
+      const actual = validateTriangles(prepareTrianglesForExport([generateSleeve(p)])).volumeMm3
+      return Math.abs(actual - expected) < 1 ? null : `volume ${actual.toFixed(1)}, expected ${expected.toFixed(1)}`
+    },
+  },
+  {
+    name: 'the drawer pull is cut from the face that shows, and only the Top cover is notched',
+    run: () => {
+      const p: BoxParams = { ...base, width: 80, depth: 60, height: 40, wallThickness: 2, includeLid: true, lidStyle: 'sleeve' }
+      for (const [sleeveAxis, i, face] of [['depth', 1, -30], ['width', 0, -40]] as const) {
+        const q = { ...p, sleeveAxis }
+        const volume = (x: BoxParams) => validateTriangles(prepareTrianglesForExport([generateBox(x)])).volumeMm3
+        // Half a 10 mm disc through the 2 mm wall
+        const removed = volume({ ...q, sleeveCutout: false }) - volume(q)
+        if (Math.abs(removed - Math.PI * 10 * 10) > 4) return `${sleeveAxis}: removed ${removed.toFixed(1)} mm³`
+        // Notch bottom (z = 10) shows up on the pulled face only
+        const low = prepareTrianglesForExport([generateBox(q)]).flatMap(t => [t.v1, t.v2, t.v3]).filter(v => Math.abs(v[2] - 10) < 1e-3)
+        if (!low.length || low.some(v => v[i] > face + 2 + 1e-3)) return `${sleeveAxis}: notch is not on the ${face} face`
+        const sleeve = (x: BoxParams) => validateTriangles(prepareTrianglesForExport([generateSleeve(x)])).volumeMm3
+        if (Math.abs(sleeve(q) - sleeve({ ...q, sleeveCutout: false })) > 0.01) return `${sleeveAxis}: the sleeve is still notched`
+      }
+      const top: BoxParams = { ...p, sleeveAxis: 'height' }
+      const area = (x: BoxParams) => validateTriangles(prepareTrianglesForExport([generateSleeve(x)])).volumeMm3
+      return area(top) < area({ ...top, sleeveCutout: false }) - 1 ? null : 'the Top cover lost its notches'
     },
   },
   {

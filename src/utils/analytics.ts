@@ -7,7 +7,7 @@ import type { BoxParams } from './boxGenerator'
 export interface AnalyticsEvents {
   app_opened: { source: 'direct' | 'share_link' }
   stl_exported: {
-    part: 'box' | 'lid' | 'sleeve' | 'baseplate' | 'all'
+    part: 'box' | 'lid' | 'sleeve' | 'pegs' | 'baseplate' | 'all'
     lid_style: 'none' | 'lid' | 'sleeve'
     hinged: boolean
     gridfinity: boolean
@@ -31,7 +31,7 @@ export const track = createTracker<AnalyticsEvents>()
 // out on purpose (they fire continuously); these are discrete choices.
 const FEATURES: (keyof BoxParams)[] = [
   'gridfinity', 'includeLid', 'lidStyle', 'includeHinge', 'sleeveAxis',
-  'lidPattern', 'boxPattern', 'lidTextStyle', 'fingerSlotAxes', 'dimensionMode',
+  'sleeveDrawers', 'stackPockets', 'stackMethod', 'stackPegStyle', 'lidPattern', 'boxPattern', 'lidTextStyle', 'fingerSlotAxes', 'dimensionMode',
 ]
 
 export function trackFeatureChanges(prev: BoxParams, next: BoxParams) {

@@ -7,7 +7,7 @@ import { SliderField } from './ui/slider-field'
 import { SwitchRow } from './ui/switch'
 import { StartFromDialog } from './StartFromDialog'
 import { DividerEditor } from './DividerEditor'
-import { BoxParams, dividerHeightMm, hasHinge, bodyHeight, GF_BASE_H, GF_PITCH, GF_UNIT, hingeInsertMax, sleeveCoverMax, sleeveOuterDims, LID_PATTERNS } from '@/utils/boxGenerator'
+import { BoxParams, dividerHeightMm, hasHinge, bodyHeight, GF_BASE_H, GF_PITCH, GF_UNIT, hingeInsertMax, sleeveCoverMax, sleeveOuterDims, LID_PATTERNS, drawerCount, MAX_DRAWERS, stackPockets, stackingApplies, stackFoot, stackFootHeight, STACK_SKIN, STACK_MAGNET_DEPTH } from '@/utils/boxGenerator'
 import { AppSettings } from '@/utils/projectStorage'
 import { AXIS_COLORS as AXIS, Closure, closureOf, frictionLipDepth } from '@/utils/boxLayout'
 import { FILAMENTS, formatGrams } from '@/utils/filament'
@@ -24,6 +24,8 @@ interface ControlPanelProps {
   lidVolume: number
   onExportBox: () => void
   onExportLid: () => void
+  pegVolume: number // 0 unless there are press-in stacking pegs to print
+  onExportPegs: () => void
   onExportBaseplate: () => void
   // The box and lid/sleeve fit on the plate at the same time (each may fit alone but not together)
   partsFitTogether: boolean
@@ -50,7 +52,7 @@ const labelCls = 'text-xs text-muted-foreground'
 
 export function ControlPanel({
   params, onParamsChange, previewInPlace, onPreviewInPlaceChange,
-  settings, onSettingsChange, boxVolume, lidVolume, onExportBox, onExportLid, onExportBaseplate, partsFitTogether,
+  settings, onSettingsChange, boxVolume, lidVolume, onExportBox, onExportLid, onExportBaseplate, partsFitTogether, pegVolume, onExportPegs,
 }: ControlPanelProps) {
   const [activeTab, setActiveTab] = useState<TabType>('box')
   const [startFromOpen, setStartFromOpen] = useState(false)
@@ -61,7 +63,7 @@ export function ControlPanel({
     if (key === 'wallThickness') {
       next.divisionThickness = Math.min(next.divisionThickness, value as number)
     }
-    onParamsChange(next)
+    onParamsChange(key.startsWith('stack') ? keepInterior(next) : next)
   }
 
   // ── Interior-dimension entry mode ───────────────────────────────────────────
@@ -71,7 +73,8 @@ export function ControlPanel({
   // is derived so that cavity = entered value + tolerance. Sides lose two
   // walls; height only loses the floor (the top is open).
   const isInteriorMode = params.dimensionMode === 'interior'
-  const wallTerm = (axis: 'width' | 'depth' | 'height') => axis === 'height' ? params.wallThickness : 2 * params.wallThickness
+  const footUnder = (p: BoxParams) => stackFoot(p) ? stackFootHeight(p) : 0
+  const wallTerm = (axis: 'width' | 'depth' | 'height') => axis === 'height' ? params.wallThickness + footUnder(params) : 2 * params.wallThickness
   // Keep stored dims at a sane precision — repeated +/- deltas across mode
   // switches otherwise accumulate binary floating-point noise (e.g. 91.59999999999985)
   const round2 = (n: number) => Math.round(n * 100) / 100
@@ -85,6 +88,13 @@ export function ControlPanel({
     updateParam(axis, isInteriorMode ? round2(displayValue + wallTerm(axis) + params.interiorTolerance) : displayValue)
   }
 
+  // A stacking foot takes height under the floor: when one appears, changes or
+  // goes away in interior mode, move the outer height so the cavity stays put
+  const keepInterior = (next: BoxParams): BoxParams => {
+    const delta = footUnder(next) - footUnder(params)
+    return isInteriorMode && delta ? { ...next, height: round2(next.height + delta) } : next
+  }
+
   // Wall thickness eats into the interior — in interior mode, grow the outer
   // size along with it so the content-size target the user set stays fit.
   const setWallThickness = (value: number) => {
@@ -95,6 +105,8 @@ export function ControlPanel({
       next.width = round2(params.width + 2 * deltaWt)
       next.depth = round2(params.depth + 2 * deltaWt)
       next.height = round2(params.height + deltaWt)
+      // A stacking foot grows with the wall too
+      if (footUnder(params)) next.height = round2(next.height + stackFootHeight(next) - stackFootHeight(params))
     }
     onParamsChange(next)
   }
@@ -136,9 +148,9 @@ export function ControlPanel({
 
   const setClosure = (c: Closure) => {
     if (c === closure) return
-    if (c === 'none') onParamsChange({ ...params, includeLid: false })
-    else if (c === 'sleeve') onParamsChange({ ...params, includeLid: true, lidStyle: 'sleeve', includeHinge: false })
-    else onParamsChange({ ...params, includeLid: true, lidStyle: 'lid', includeHinge: c === 'hinged' })
+    if (c === 'none') onParamsChange(keepInterior({ ...params, includeLid: false }))
+    else if (c === 'sleeve') onParamsChange(keepInterior({ ...params, includeLid: true, lidStyle: 'sleeve', includeHinge: false }))
+    else onParamsChange(keepInterior({ ...params, includeLid: true, lidStyle: 'lid', includeHinge: c === 'hinged' }))
   }
 
   const isSleeveStyle = closure === 'sleeve'
@@ -147,6 +159,14 @@ export function ControlPanel({
   const toleranceValue = isSleeveStyle ? params.sleeveTolerance : params.lidTolerance
   const lipDepth = frictionLipDepth(params)
   const insertMax = hingeInsertMax(params)
+  const drawers = drawerCount(params)
+  const pockets = stackPockets(params)
+  const nesting = params.stackPockets && params.stackMethod === 'foot' && !params.includeHinge
+  const foot = stackFoot(params)
+  // Hinged lids only stack with pegs
+  const stackMethod = params.includeHinge ? 'pegs' : params.stackMethod
+  // Thinnest wall that takes a full-depth magnet pocket
+  const magnetWall = STACK_MAGNET_DEPTH + STACK_SKIN
 
   // ── Plate fit ───────────────────────────────────────────────────────────────
   const bedX = settings.printerBedX
@@ -576,6 +596,19 @@ export function ControlPanel({
                 </div>
               )}
 
+              {isSleeveStyle && params.sleeveAxis !== 'height' && (
+                <div className="space-y-2">
+                  <SliderField label="Drawers" min={1} max={MAX_DRAWERS} step={1} value={drawers}
+                    onChange={(v) => updateParam('sleeveDrawers', v)}
+                    hint="How many boxes the sleeve holds, one above the other." />
+                  {drawers > 1 && (
+                    <p className="text-xs text-muted-foreground">
+                      Print {drawers} copies of the box and one sleeve, {fmt(sleeve.h)} mm tall. Stand the sleeve on its closed end so the shelves print without supports.
+                    </p>
+                  )}
+                </div>
+              )}
+
               <div className="space-y-0">
                 {showTolerance && (
                   <Group
@@ -611,7 +644,7 @@ export function ControlPanel({
                     )}
                     {isSleeveStyle && (
                       <SwitchRow
-                        label="Finger cutout at the opening"
+                        label={params.sleeveAxis === 'height' ? 'Finger cutout in the cover' : 'Finger cutout on the drawer'}
                         checked={params.sleeveCutout}
                         onChange={(v) => updateParam('sleeveCutout', v)}
                       />
@@ -636,6 +669,97 @@ export function ControlPanel({
                     <p className="text-xs text-muted-foreground">
                       Press the lid's axle stubs straight down into the box knuckles until they click. Pull straight up to remove. The lid prints face-down, no supports needed.
                     </p>
+                  </Group>
+                )}
+
+                {stackingApplies(params) && (
+                  <Group title="Stacking" summary={!params.stackPockets ? 'Off' : stackMethod === 'foot' ? 'One lid' : params.stackPegStyle === 'press' ? 'Press-in pegs' : 'Built-in pegs'}>
+                    <SwitchRow
+                      label="Stackable boxes"
+                      checked={params.stackPockets}
+                      onChange={(v) => {
+                        updateParam('stackPockets', v)
+                        // The preview shows how they stack once the lid is on
+                        if (v) onPreviewInPlaceChange(true)
+                      }}
+                    />
+                    {params.stackPockets && !params.includeHinge && (
+                      <>
+                        <Segmented
+                          aria-label="Stacking method"
+                          value={params.stackMethod}
+                          onChange={(v) => updateParam('stackMethod', v)}
+                          options={[
+                            { value: 'pegs', label: 'A lid on each' },
+                            { value: 'foot', label: 'One lid on top' },
+                          ]}
+                        />
+                      </>
+                    )}
+                    <p className="text-xs text-muted-foreground">
+                      {stackMethod === 'foot' && params.stackPockets
+                        ? 'A foot under each box drops into the open box below, so only the top box needs the lid. Prints upright, no supports. The box height includes the foot.'
+                        : 'Four pegs on each lid drop into pockets in the floor of the box stacked on it.'}
+                    </p>
+                    {nesting && (
+                      <>
+                        <SliderField label="Foot clearance" unit="mm" min={0.1} max={0.8} step={0.05} value={params.stackFootClearance}
+                          onChange={(v) => updateParam('stackFootClearance', v)}
+                          hint="Gap on each side between the foot and the box it drops into. Raise it if stacked boxes bind." />
+                        {!foot ? (
+                          <p className="text-xs text-amber-400">
+                            Nothing added: the box is too short or too small for a foot.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            The foot is {fmt(foot.height)} mm tall.
+                            {hasDividers && ' It is notched for the dividers, so stacked boxes need the same layout, facing the same way.'}
+                            {params.boxPattern !== 'none' && params.boxPatternFloor && ' The floor stays solid.'}
+                          </p>
+                        )}
+                      </>
+                    )}
+                    {params.stackPockets && stackMethod === 'pegs' && (
+                      <>
+                        <Segmented
+                          aria-label="Peg style"
+                          value={params.stackPegStyle}
+                          onChange={(v) => updateParam('stackPegStyle', v)}
+                          options={[
+                            { value: 'press', label: 'Press-in pegs' },
+                            { value: 'builtin', label: 'Built-in pegs' },
+                          ]}
+                        />
+                        <p className="text-xs text-muted-foreground">
+                          {params.stackPegStyle === 'press'
+                            ? 'Print the four pegs (Print tab) and push their tight end into the lid, with a dab of glue if loose. No supports. You can glue magnets into the pockets instead.'
+                            : 'The pegs are part of the lid, with nothing to assemble. The lid prints face-down, so it needs supports under its top face.'}
+                        </p>
+                        <SliderField label="Pocket diameter" unit="mm" min={4} max={10} step={0.1} value={params.stackPocketDiameter}
+                          onChange={(v) => updateParam('stackPocketDiameter', v)}
+                          hint="The pegs are sized to match. 6.2 mm takes a 6 mm magnet." />
+                        {params.stackPegStyle === 'press' && (
+                          <SliderField label="Peg clearance in lid" unit="mm" min={0} max={0.3} step={0.05} value={params.stackPegClearance}
+                            onChange={(v) => updateParam('stackPegClearance', v)}
+                            hint="How much narrower the lid end of a peg is than its pocket. Lower grips harder; raise it if the peg will not go in." />
+                        )}
+                        {!pockets ? (
+                          <p className="text-xs text-amber-400">
+                            Nothing added: use walls of at least 1.5 mm, a bigger box or a smaller pocket.
+                          </p>
+                        ) : (
+                          <p className="text-xs text-muted-foreground">
+                            Pockets are {fmt(pockets.depth)} mm deep.
+                            {params.stackPegStyle === 'press' && (pockets.depth < STACK_MAGNET_DEPTH - 0.01
+                              ? ` For 2 mm magnets use walls of at least ${fmt(magnetWall)} mm.`
+                              : ' Deep enough for 2 mm magnets; check their polarity before gluing.')}
+                          </p>
+                        )}
+                        {pockets && params.lidText.trim() && params.lidTextStyle === 'embossed' && (
+                          <p className="text-xs text-amber-400">Embossed text would hold the box above off the lid. Use engraved text.</p>
+                        )}
+                      </>
+                    )}
                   </Group>
                 )}
 
@@ -765,7 +889,7 @@ export function ControlPanel({
             />
             <div className="rounded-lg border divide-y">
               {([
-                { name: 'Box', dims: `${fmt(params.width)}×${fmt(params.depth)}×${fmt(params.height)}`, volume: boxVolume, onExport: onExportBox },
+                { name: 'Box', dims: `${fmt(params.width)}×${fmt(params.depth)}×${fmt(params.height)}${drawers > 1 ? ` · print ${drawers}` : ''}`, volume: boxVolume * drawers, onExport: onExportBox },
                 ...(params.includeLid
                   ? [{
                       name: isSleeveStyle ? 'Sleeve' : 'Lid',
@@ -774,6 +898,7 @@ export function ControlPanel({
                       onExport: onExportLid,
                     }]
                   : []),
+                ...(pegVolume > 0 ? [{ name: 'Pegs', dims: '4 pieces', volume: pegVolume, onExport: onExportPegs }] : []),
               ]).map((part) => (
                 <div key={part.name} className="flex items-center gap-3 px-3 py-2 text-sm">
                   <span className="w-12">{part.name}</span>

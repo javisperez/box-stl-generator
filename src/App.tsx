@@ -6,7 +6,7 @@ import { arrangeOnPlate } from './utils/plateLayout'
 import { Segmented } from './components/ui/segmented'
 import {
   generateBox, generateLid, generateBinFeet, generateBaseplate, applyGridfinity, generateSleeve, sleeveOuterDims, sleeveLabelDims, sleeveInPlaceOffset, jscadToThreeGeometry, BoxParams,
-  generateBoxHingeKnuckles, generateLidHingeKnuckles,
+  generateBoxHingeKnuckles, generateLidHingeKnuckles, drawerCount, drawerPitch, generateStackPegs, generateInstalledPegs, builtinPegHeight, generateStackFoot, stackFootPitch,
 } from './utils/boxGenerator'
 import { textToJscadGeometry } from './utils/textGenerator'
 import { exportJscadToSTL, exportMultipleJscadToSTL, jscadVolumeCm3 } from './utils/stlExporter'
@@ -66,7 +66,8 @@ function App() {
     try {
       const jscadGeom = generateBox(params)
       setBoxJscad(jscadGeom)
-      setFeetJscad(params.gridfinity ? generateBinFeet(params) : null)
+      // Gridfinity feet or the stacking foot: separate shells under the box body
+      setFeetJscad(params.gridfinity ? generateBinFeet(params) : generateStackFoot(params))
       setGeometry(jscadToThreeGeometry(jscadGeom))
 
       if (params.includeLid && params.lidStyle === 'sleeve') {
@@ -116,7 +117,7 @@ function App() {
   const stlName = (part: string) =>
     `${filePrefix ? filePrefix + '_' : ''}${part}_${params.width}x${params.depth}x${params.height}.stl`
 
-  const trackExport = (part: 'box' | 'lid' | 'sleeve' | 'baseplate' | 'all') =>
+  const trackExport = (part: 'box' | 'lid' | 'sleeve' | 'pegs' | 'baseplate' | 'all') =>
     track('stl_exported', {
       part,
       lid_style: params.includeLid ? (params.lidStyle === 'sleeve' ? 'sleeve' : 'lid') : 'none',
@@ -142,6 +143,12 @@ function App() {
     if (count) trackExport(part)
   }
 
+  const handleExportPegs = (count = true) => {
+    if (!pegs) return
+    exportJscadToSTL(pegs, `${filePrefix ? filePrefix + '_' : ''}stacking-pegs_${params.stackPocketDiameter}mm.stl`)
+    if (count) trackExport('pegs')
+  }
+
   const handleExportBaseplate = () => {
     exportJscadToSTL(
       generateBaseplate(params.baseplateX, params.baseplateY),
@@ -153,6 +160,7 @@ function App() {
   const handleExportAll = () => {
     handleExport(false)
     if (params.includeLid) handleExportLid(false)
+    handleExportPegs(false)
     trackExport('all')
   }
 
@@ -240,6 +248,8 @@ function App() {
   const wt = params.wallThickness
 
   const inPlace = previewInPlace && params.includeLid
+  // Nesting boxes are previewed as a stack of two with the lid on the top one
+  const footPitch = stackFootPitch(params)
 
   // Plate arrangement: the box and its lid/sleeve side by side, centred on the plate and
   // turned a quarter turn only when that is what lets them fit. Always computed so the
@@ -267,17 +277,18 @@ function App() {
       // Friction or hinged lid: flip 180° about Y (the flip the text pre-mirroring assumes),
       // cap resting on the rim, lip hanging into the box.
       lidRotation = [0, Math.PI, 0]
-      lidPosition = [0, 0, params.height]
+      lidPosition = [0, 0, params.height + footPitch]
     }
   } else if (arranged && params.includeLid) {
     const placed = arrangement.placements[1]
-    lidPosition = [placed.x, placed.y, isSleeve ? sleeve.h / 2 : wt]
+    // A lid with built-in pegs rests on them, face down as it prints
+    lidPosition = [placed.x, placed.y, isSleeve ? sleeve.h / 2 : wt + builtinPegHeight(params)]
     lidRotation = [0, 0, placed.rotated ? Math.PI / 2 : 0]
   } else {
     lidPosition = [
       isSleeve ? params.width / 2 + sleeve.w / 2 + 10 : params.width + 10,
       0,
-      isSleeve ? sleeve.h / 2 : wt,
+      isSleeve ? sleeve.h / 2 : wt + builtinPegHeight(params),
     ]
   }
   // Lid shown on its own beside the box (as opposed to assembled onto it)
@@ -286,7 +297,16 @@ function App() {
   // Material estimates for the export control
   const boxVolume = useMemo(() => jscadVolumeCm3([boxJscad, hingeBoxJscad, feetJscad]), [boxJscad, hingeBoxJscad, feetJscad])
   const lidVolume = useMemo(() => jscadVolumeCm3([lidJscad, hingeLidJscad]), [lidJscad, hingeLidJscad])
-  const totalVolume = boxVolume + lidVolume
+  // One sleeve can hold several identical boxes
+  const drawers = drawerCount(params)
+  const pegs = useMemo(() => generateStackPegs(params), [params])
+  const pegVolume = useMemo(() => pegs ? jscadVolumeCm3([pegs]) : 0, [pegs])
+  const totalVolume = boxVolume * drawers + lidVolume + pegVolume
+  // Press-in pegs shown seated in the lid once it is previewed on the box
+  const installedPegs = useMemo(() => {
+    const geom = generateInstalledPegs(params)
+    return geom ? jscadToThreeGeometry(geom) : null
+  }, [params])
 
   // Plate fit: a part fits if its footprint fits the plate in either orientation
   const fitsPlate = (w: number, d: number) =>
@@ -354,8 +374,12 @@ function App() {
               boxWidth={params.width}
               boxDepth={params.depth}
               boxHeight={params.height}
+              stackOffsets={!inPlace ? []
+                : footPitch > 0 ? [footPitch]
+                : Array.from({ length: drawers - 1 }, (_, i) => (i + 1) * drawerPitch(params))}
               lidPosition={lidPosition}
               lidRotation={lidRotation}
+              installedPegGeometry={inPlace ? installedPegs : null}
               lidBeside={lidBeside}
               boxPlacement={boxPlacement}
               plateWidth={settings.printerBedX}
@@ -400,7 +424,7 @@ function App() {
               <span className="h-2 w-2 rounded-full bg-emerald-400" aria-hidden />
               <span className="text-foreground">≈ {formatGrams(totalVolume, settings.filament)} g {settings.filament}</span>
               <span>·</span>
-              <span>{compartments} compartment{compartments === 1 ? '' : 's'}</span>
+              <span>{compartments} compartment{compartments === 1 ? '' : 's'}{drawers > 1 ? ` × ${drawers} drawers` : ''}</span>
             </div>
           )}
         </main>
@@ -420,6 +444,8 @@ function App() {
               onExportBox={() => handleExport()}
               onExportBaseplate={handleExportBaseplate}
               onExportLid={() => handleExportLid()}
+              pegVolume={pegVolume}
+              onExportPegs={() => handleExportPegs()}
               partsFitTogether={arrangement.fitsTogether}
             />
           </div>

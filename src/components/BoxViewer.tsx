@@ -12,10 +12,14 @@ interface BoxViewerProps {
   boxWidth: number
   boxDepth: number
   boxHeight: number
+  // Heights of further copies of the box (the upper drawers of a sleeve)
+  stackOffsets: number[]
   // Placement of the lid/sleeve mesh, computed by App (differs per lid style
   // and flips/moves onto the box when "preview in place" is on)
   lidPosition: [number, number, number]
   lidRotation: [number, number, number]
+  // Press-in stacking pegs seated in the lid, placed with it
+  installedPegGeometry: THREE.BufferGeometry | null
   // The lid/sleeve lies beside the box (not assembled onto it)
   lidBeside: boolean
   // Where the box sits on the plate (centre, and turned a quarter turn about Z)
@@ -154,7 +158,7 @@ function DimensionRulers({ bounds, heightAt, turned = false, showWidth = true, s
 
 export function BoxViewer({
   geometry, lidGeometry, hingeBoxGeometry, hingeLidGeometry, boxWidth, boxDepth, boxHeight,
-  lidPosition, lidRotation, lidBeside, boxPlacement, plateWidth, plateDepth, plateOversized, viewMode,
+  stackOffsets, lidPosition, lidRotation, installedPegGeometry, lidBeside, boxPlacement, plateWidth, plateDepth, plateOversized, viewMode,
 }: BoxViewerProps) {
   const plateColor = plateOversized ? '#ef4444' : '#ff6a4d'
   const pw2 = (plateWidth ?? 0) / 2
@@ -198,8 +202,10 @@ export function BoxViewer({
   const back = Math.max(boxBounds.max[1], lidBounds ? lidBounds.max[1] : -Infinity)
   const spanX = right - left
   const spanD = back - front
+  // A sleeve holding several drawers stands taller than the box
+  const sceneHeight = Math.max(boxHeight, lidBounds ? lidBounds.max[2] : 0, boxHeight + Math.max(0, ...stackOffsets))
   // JSCAD Y maps to -Z in the scene, so the depth centre goes in negated
-  const target: [number, number, number] = [(left + right) / 2, boxHeight / 2, -(front + back) / 2]
+  const target: [number, number, number] = [(left + right) / 2, sceneHeight / 2, -(front + back) / 2]
 
   // A lid or hinged lid matches the box footprint, so only a part whose size
   // differs (a sleeve wraps the outside) needs its own width and depth
@@ -218,7 +224,7 @@ export function BoxViewer({
         {/* Both cameras stay mounted and only the active flag moves, so switching
             never restores a stale camera and each view keeps its own angle/zoom */}
         <PerspectiveCamera makeDefault={!isIso} position={[100, 100, 100]} fov={50} />
-        <IsoCamera active={isIso} target={target} spanX={spanX} spanD={spanD} height={boxHeight} />
+        <IsoCamera active={isIso} target={target} spanX={spanX} spanD={spanD} height={sceneHeight} />
 
         <ambientLight intensity={0.5} />
         <directionalLight position={[10, 10, 5]} intensity={1} />
@@ -247,16 +253,23 @@ export function BoxViewer({
               />
             </group>
           ) : null}
-          <group position={[boxPlacement.x, boxPlacement.y, 0]} rotation={[0, 0, boxPlacement.rotated ? Math.PI / 2 : 0]}>
-            {geometry && (
-              <mesh geometry={geometry} position={[0, 0, boxHeight / 2]}>{mat}</mesh>
-            )}
-            {hingeBoxGeometry && (
-              <mesh geometry={hingeBoxGeometry} position={[0, 0, boxHeight / 2]}>{mat}</mesh>
-            )}
-          </group>
+          {[0, ...stackOffsets].map((z) => (
+            <group key={z} position={[boxPlacement.x, boxPlacement.y, z]} rotation={[0, 0, boxPlacement.rotated ? Math.PI / 2 : 0]}>
+              {geometry && (
+                <mesh geometry={geometry} position={[0, 0, boxHeight / 2]}>{mat}</mesh>
+              )}
+              {hingeBoxGeometry && (
+                <mesh geometry={hingeBoxGeometry} position={[0, 0, boxHeight / 2]}>{mat}</mesh>
+              )}
+            </group>
+          ))}
           {lidGeometry && (
             <mesh geometry={lidGeometry} position={lidPosition} rotation={lidRotation}>{mat}</mesh>
+          )}
+          {installedPegGeometry && (
+            <mesh geometry={installedPegGeometry} position={lidPosition} rotation={lidRotation}>
+              <meshStandardMaterial color="#ff6a4d" roughness={0.4} metalness={0.1} />
+            </mesh>
           )}
           {hingeLidGeometry && (
             <mesh geometry={hingeLidGeometry} position={lidPosition} rotation={lidRotation}>{mat}</mesh>

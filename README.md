@@ -10,11 +10,12 @@ A web-based parametric box generator for 3D printing. Design custom boxes with c
 - **Parametric box** — width and depth up to your printer plate, height up to 200 mm, wall thickness, 45° chamfers on the outer vertical edges, and a choice of entering **outer size** or the **inner cavity** you need (walls and a fit tolerance are added for you)
 - **Visual divider editor** — a top-down plan of the box where you drag each divider into place, add or remove them (up to 10 along each axis), space them evenly, or clear them all. Each cell shows its clear size in mm, and a **Numbers** mode lets you type exact positions instead
 - **Dividers you control** — adjustable divider thickness and **divider height**, so dividers can sit below the rim
-- **Cutout patterns** — circles, squares, diamonds, hexagons, triangles or slots through the box walls to save filament, optionally also through the **dividers**, with the **floor** kept flat and solid if you prefer
+- **Cutout patterns** — circles, squares, diamonds, hexagons, honeycomb, diagonal lines, triangles or slots through the box walls to save filament, optionally also through the **dividers**, with the **floor** kept flat and solid if you prefer
 - **Finger slots** — aligned notches cut down from the top edge so cards and other flat items can be pinched out, with adjustable width, depth and position. Notch the outer walls, the dividers, or both, and optionally give each notch a **rounded (U-shaped) bottom**
 - **Three closure styles**
   - **Lid** — cap with a lip that hangs into the box, with configurable lip height and printer-fit tolerance
-  - **Drawer sleeve** — open-front cover the box slides into, with optional finger notches
+  - **Drawer sleeve** — open-front cover the box slides into, with an optional finger pull on the drawer; one sleeve can hold up to five drawers
+- **Stacking** — a lid on each box (press-in or built-in pegs drop into pockets under the box above; magnets also fit), or one lid on top (a foot under each box drops into the open box below)
   - **Hinged lid** — flat lid with pin-less snap hinges (1–3 along the back edge); the printed lid snaps into the box, no assembly hardware
 - **Gridfinity** — turn the box into a bin that fits Gridfinity baseplates (42 mm grid, 7 mm height units, standard foot), and export a plain baseplate of any size up to 8×8 cells
 - **Lid decoration** — engraved or embossed text/emoji (rotatable in 90° steps) and the same cutout patterns through the lid or sleeve
@@ -70,7 +71,7 @@ Pushes to `main` deploy automatically to GitHub Pages via [deploy.yml](.github/w
 
 Choose **None**, **Lid**, **Sleeve** or **Hinged**, and toggle **preview in place** to see the parts assembled. Options depend on the style:
 
-- **Fit** — **tolerance** (0.1–1 mm) and **lip height** (2–20 mm) for a lid; sleeves have their own sliding-fit tolerance, optional finger cutouts and a **slide direction** (front, sides or top); hinged lids can add an **insert depth** rim that seats inside the box
+- **Fit** — **tolerance** (0.1–1 mm) and **lip height** (2–20 mm) for a lid; sleeves have their own sliding-fit tolerance, an optional finger cutout (on the drawer, or on the cover for a top-sliding one), a **slide direction** (front, sides or top) and, for front or sides, up to five **drawers**; lid and hinged styles can turn on **stacking** pegs (the cap lid can instead stack open boxes on a **foot**, with one lid for the pile); hinged lids can add an **insert depth** rim that seats inside the box
 - **Hinge** — 1–3 pin-less snap hinges with adjustable barrel and axle diameter; hinged lids are flat (no lip) so they print without supports
 - **Cutouts** — a pattern through the lid cap or sleeve walls, with adjustable feature size and spacing
 - **Text** — 8–40 mm, 0.3–2 mm deep, engraved or embossed, rotatable 0/90/180/270°

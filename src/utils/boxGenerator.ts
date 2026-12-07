@@ -8,7 +8,7 @@ const { extrudeLinear, extrudeRotate } = extrusions
 const { geom3 } = geometries
 const { measureBoundingBox } = measurements
 
-export type LidPattern = 'none' | 'circles' | 'squares' | 'diamonds' | 'hexagons' | 'triangles' | 'slots'
+export type LidPattern = 'none' | 'circles' | 'squares' | 'diamonds' | 'hexagons' | 'honeycomb' | 'diagonal' | 'triangles' | 'slots'
 
 export type FingerSlotAxes = 'none' | 'x' | 'z' | 'both'
 
@@ -18,6 +18,8 @@ export const LID_PATTERNS: { value: LidPattern; label: string }[] = [
   { value: 'squares', label: 'Squares' },
   { value: 'diamonds', label: 'Diamonds' },
   { value: 'hexagons', label: 'Hexagons' },
+  { value: 'honeycomb', label: 'Honeycomb' },
+  { value: 'diagonal', label: 'Diagonal lines' },
   { value: 'triangles', label: 'Triangles' },
   { value: 'slots', label: 'Slots' },
 ]
@@ -63,7 +65,7 @@ export interface BoxParams {
   hingePinDiameter: number   // pin hole diameter in mm
   lidStyle: 'lid' | 'sleeve' // 'lid' = cap with lip; 'sleeve' = open-front cover the box slides into
   sleeveTolerance: number    // gap between box and sleeve interior for sliding fit
-  sleeveCutout: boolean      // finger notches at the sleeve opening to grab the box
+  sleeveCutout: boolean      // finger grip: notch in the drawer's pull face (Top direction: notches in the cover)
   sleeveAxis: SleeveAxis     // axis the box slides along inside the sleeve (the sleeve is open at one end of it)
   sleeveCoverHeight: number  // Top direction only: how much of the box height the cover reaches, mm (0 = all of it)
   gridfinity: boolean        // box is a Gridfinity bin: size snaps to the grid and a foot is added
@@ -73,7 +75,17 @@ export interface BoxParams {
   baseplateX: number         // baseplate size in cells (separate printable part)
   baseplateY: number
   hingeInsertDepth: number   // hinged lid: depth of the rim under the lid that seats inside the box (0 = flat)
+  sleeveDrawers: number      // how many boxes one sleeve holds, stacked vertically (not for the Top direction)
+  stackPockets: boolean      // boxes stack; how is set by stackMethod
+  stackMethod: StackMethod   // 'pegs' = a lid on each box; 'foot' = boxes nest, one lid on the top one
+  stackFootClearance: number // foot fit: gap per side between the foot and the opening it drops into, mm
+  stackPocketDiameter: number // pocket diameter in mm (6.2 takes a 6 mm magnet)
+  stackPegStyle: StackPegStyle // 'press' = separate pegs pushed into lid pockets; 'builtin' = part of the lid
+  stackPegClearance: number  // press-in pegs: how much narrower the lid end is than its pocket, mm
 }
+
+export type StackPegStyle = 'press' | 'builtin'
+export type StackMethod = 'pegs' | 'foot'
 
 // width = X, depth = Y, height = Z. Which end is open doesn't matter: the
 // mirrored sleeve is the same part turned around.
@@ -128,7 +140,8 @@ export const GF_BASE_H = 4.65 // baseplate height
 
 // Height of the box body proper, above the foot
 export function bodyHeight(params: BoxParams): number {
-  return params.gridfinity ? params.height - GF_FOOT_H - GF_COLUMN : params.height
+  if (params.gridfinity) return params.height - GF_FOOT_H - GF_COLUMN
+  return params.height - (stackFoot(params)?.height ?? 0)
 }
 
 // The size the bin is locked to while Gridfinity is on
@@ -180,6 +193,250 @@ function dividersReachLip(params: BoxParams): boolean {
   return params.wallThickness + dividerHeightMm(params) > bodyHeight(params) - lip + 0.01
 }
 
+// ── Stacking pegs and pockets ─────────────────────────────────────────────────
+// A closed box sits on the lid of the box below it: pegs sticking up from that
+// lid drop into blind pockets in the floor above. The box floor and the lid's
+// outer face both print on the bed, so a peg that is part of the lid needs
+// supports. Press-in pegs avoid that: the lid gets matching pockets (which can
+// take magnets instead) and each peg is printed on its own and pushed in.
+export const STACK_MAGNET_DEPTH = 2.1  // deepest pocket: seats a 2 mm magnet
+export const STACK_SKIN = 0.6          // solid material kept above a pocket
+const STACK_MIN_DEPTH = 0.8            // shallower than this will not hold anything
+const STACK_EDGE = 1.2                 // wall between a pocket and the outer faces
+const STACK_SLIDE_CLEARANCE = 0.4      // upper end of a peg is this much narrower than the floor pocket
+const STACK_END_GAP = 0.1              // each end of a peg stops this far short of its pocket's bottom
+const STACK_PEG_CHAMFER = 0.25         // lead-in on peg tips
+
+export interface StackPockets { radius: number; depth: number; centres: [number, number][] }
+
+// Stacking only applies to a cap or hinged lid; a Gridfinity bin has feet instead
+export function stackingApplies(params: BoxParams): boolean {
+  return params.includeLid && params.lidStyle === 'lid' && !params.gridfinity
+}
+
+// The pocket layout shared by the box floor and the lid top, or null when off or
+// when the walls are too thin / the box too small to hold pockets. Positions are
+// symmetric, so the flipped lid and a box turned half way round still line up.
+export function stackPockets(params: BoxParams): StackPockets | null {
+  if (!params.stackPockets || params.stackMethod === 'foot' || !stackingApplies(params)) return null
+  const { width, depth, wallThickness: wt, chamferSize } = params
+  const pocketDepth = Math.min(STACK_MAGNET_DEPTH, wt - STACK_SKIN)
+  if (pocketDepth < STACK_MIN_DEPTH - 1e-9) return null
+  const radius = params.stackPocketDiameter / 2
+  const c = Math.min(chamferSize, wt, width / 4, depth / 4)
+  const inset = radius + STACK_EDGE + c / 2
+  const x = width / 2 - inset, y = depth / 2 - inset
+  if (x < radius + 0.5 || y < radius + 0.5) return null // neighbouring pockets would merge
+  return { radius, depth: pocketDepth, centres: [[-x, -y], [x, -y], [x, y], [-x, y]] }
+}
+
+// Cylinders that cut the pockets into a face at height `face`, reaching up into the part
+function stackPocketCutters(pockets: StackPockets, face: number): any | null {
+  const height = pockets.depth + 0.5
+  return unionAll(pockets.centres.map(([x, y]) =>
+    cylinder({ radius: pockets.radius, height, segments: 32, center: [x, y, face - 0.5 + height / 2] })))
+}
+
+// Solid patches that keep cutout patterns clear of the pockets
+function stackExclusions(params: BoxParams): Rect2[] {
+  const pockets = stackPockets(params)
+  if (!pockets) return []
+  const r = pockets.radius + 1.2
+  return pockets.centres.map(([x, y]) => ({ x0: x - r, x1: x + r, y0: y - r, y1: y + r }))
+}
+
+// ── Stacking foot (one lid for the whole stack) ───────────────────────────────
+// Each box stands on a plug that drops into the open top of the box below, so
+// only the top box needs the lid. Bottom up the plug is a straight section, then
+// a flare out to the box's outline, which lands on the inner edge of the rim
+// below and centres the box. It prints upright without supports: every
+// underside, including the divider notch roofs, is STACK_FOOT_ANGLE or steeper.
+// (Exactly 45° is where several slicers start adding support.) The box's total
+// height includes the foot.
+export const STACK_FOOT_ANGLE = 55 // degrees from horizontal
+const STACK_FOOT_RISE = Math.tan((STACK_FOOT_ANGLE * Math.PI) / 180) // height gained per mm outward
+const STACK_FOOT_STRAIGHT = 2   // top of the straight section that sits inside the box below
+const STACK_FOOT_LEAD = 0.4     // lead-in on the bottom edge
+const STACK_FOOT_SKIN = 0.02    // the top stops this far inside the walls, to avoid shared faces
+const STACK_FOOT_NOTCH_GAP = 0.3 // air above a divider inside its notch
+const STACK_FOOT_MIN_BODY = 4   // inside height the body must keep above its floor
+
+export interface StackFoot {
+  clearance: number
+  height: number // from the bottom of the foot to the underside of the body
+  seat: number   // how far the foot reaches below the rim it rests on
+}
+
+// How much height the foot adds under the floor, whether or not it fits this box
+export function stackFootHeight(params: BoxParams): number {
+  return STACK_FOOT_STRAIGHT + (params.wallThickness + params.stackFootClearance) * STACK_FOOT_RISE
+}
+
+// The foot's dimensions, or null when off, not applicable (hinged lids keep
+// their back wall hardware, so they are excluded) or the box is too small
+export function stackFoot(params: BoxParams): StackFoot | null {
+  if (!params.stackPockets || params.stackMethod !== 'foot') return null
+  if (!stackingApplies(params) || params.includeHinge) return null
+  const { width, depth, height, wallThickness: wt, stackFootClearance: clearance } = params
+  const footHeight = stackFootHeight(params)
+  const narrowest = Math.min(width, depth) - 2 * (wt + clearance + STACK_FOOT_LEAD)
+  if (height - footHeight < wt + STACK_FOOT_MIN_BODY || narrowest < 8) return null
+  return { clearance, height: footHeight, seat: STACK_FOOT_STRAIGHT + clearance * STACK_FOOT_RISE }
+}
+
+// Distance from one stacked box to the next one up
+export function stackFootPitch(params: BoxParams): number {
+  const foot = stackFoot(params)
+  return foot ? params.height - foot.seat : 0
+}
+
+// A slot open at the bottom with a pointed roof, so its ceiling needs no
+// bridging: straight sides up to `top`, then two slopes to a ridge. It runs
+// along Y, or along X when `alongX`.
+function notchCutter(w: number, top: number, length: number, at: [number, number, number], alongX: boolean): any {
+  const h = w / 2
+  const profile = [[-h, -0.5], [h, -0.5], [h, top], [0, top + h * STACK_FOOT_RISE], [-h, top]]
+  const end = (y: number) => profile.map(([u, z]) => [u, y, z])
+  const a = end(-length / 2), b = end(length / 2)
+  const faces: number[][][] = [a, [...b].reverse()]
+  for (let i = 0; i < profile.length; i++) {
+    const j = (i + 1) % profile.length
+    faces.push([a[i], b[i], b[j], a[j]])
+  }
+  const solid = asGeom3({ polygons: faces.map(vertices => ({ vertices })) })
+  return translate(at, alongX ? rotate([0, 0, Math.PI / 2], solid) : solid)
+}
+
+// The foot as its own closed shell overlapping the floor (like Gridfinity feet),
+// notched where the dividers of the box below reach up into it
+export function generateStackFoot(params: BoxParams): any | null {
+  const foot = stackFoot(params)
+  if (!foot) return null
+  const { width, depth, height, wallThickness: wt, chamferSize, divisionsX, divisionsZ } = params
+  const c = Math.min(chamferSize, wt, width / 4, depth / 4)
+  const z0 = -height / 2
+  const inset = wt + foot.clearance
+  const sink = Math.min(0.4, wt / 2)
+  // A corner face only keeps the flare's slope if the corner chamfer shrinks by
+  // this much per mm of inset, until the corner is (all but) sharp
+  const shrink = 2 - Math.SQRT2
+  const cornerAt = (i: number) => Math.max(c - shrink * (i - STACK_FOOT_SKIN), 0.01)
+  // Outline `i` inside the box's outer faces
+  const ring = (i: number, z: number) => {
+    const x = width / 2 - i, y = depth / 2 - i
+    const k = cornerAt(i)
+    const pts = c > 0
+      ? [[x, -y + k], [x, y - k], [x - k, y], [-x + k, y], [-x, y - k], [-x, -y + k], [-x + k, -y], [x - k, -y]]
+      : [[x, -y], [x, y], [-x, y], [-x, -y]]
+    return pts.map(([px, py]) => [px, py, z0 + z])
+  }
+  const flareAt = (i: number) => STACK_FOOT_STRAIGHT + (inset - i) * STACK_FOOT_RISE
+  const sharp = STACK_FOOT_SKIN + (c - 0.01) / shrink // inset where the corner chamfer runs out
+  const flareTop = flareAt(STACK_FOOT_SKIN)
+  const rings = [
+    ring(inset + STACK_FOOT_LEAD, 0),
+    ring(inset, STACK_FOOT_LEAD * STACK_FOOT_RISE),
+    ring(inset, STACK_FOOT_STRAIGHT),
+    ...(c > 0 && sharp > STACK_FOOT_SKIN + 0.01 && sharp < inset - 0.01 ? [ring(sharp, flareAt(sharp))] : []),
+    ring(STACK_FOOT_SKIN, flareTop),
+    ring(STACK_FOOT_SKIN, foot.height + sink),
+  ]
+  const faces: number[][][] = [[...rings[0]].reverse(), rings[rings.length - 1]]
+  for (let k = 0; k < rings.length - 1; k++) {
+    const a = rings[k], b = rings[k + 1]
+    for (let i = 0; i < a.length; i++) {
+      const j = (i + 1) % a.length
+      faces.push([a[i], a[j], b[j], b[i]])
+    }
+  }
+  const solid = { polygons: faces.map(vertices => ({ vertices })) }
+
+  // A divider of the box below reaches into the foot unless its top sits lower
+  // than the foot does
+  const bh = bodyHeight(params)
+  const below = bh - wt - dividerHeightMm(params) // divider top, measured down from the rim
+  const reach = foot.seat - below
+  if (reach <= 0 || (!divisionsX.length && !divisionsZ.length)) return solid
+  const slotW = clampDivisionThickness(params.divisionThickness, wt) + 2 * foot.clearance
+  const top = reach + STACK_FOOT_NOTCH_GAP
+  const iw = width - 2 * wt, id = depth - 2 * wt
+  const slots = [
+    ...divisionsX.map(p => notchCutter(slotW, top, depth + 1, [-iw / 2 + (p / 100) * iw, 0, z0], false)),
+    ...divisionsZ.map(p => notchCutter(slotW, top, width + 1, [0, -id / 2 + (p / 100) * id, z0], true)),
+  ]
+  return subtract(asGeom3(solid), unionAll(slots))
+}
+
+type PegRing = { r: number; z: number }
+
+// Closed solid of revolution through rings of rising (or, for a step, equal) Z.
+// `mirrorAt` flips it to point down from that height, keeping the faces outward.
+function pegSolid(rings: PegRing[], x: number, y: number, mirrorAt?: number): { vertices: number[][] }[] {
+  const segments = 32
+  const ring = ({ r, z }: PegRing) => Array.from({ length: segments }, (_, k) => {
+    const a = (2 * Math.PI * k) / segments
+    return [x + r * Math.cos(a), y + r * Math.sin(a), mirrorAt === undefined ? z : mirrorAt - z]
+  })
+  const loops = rings.map(ring)
+  const faces: number[][][] = [[...loops[0]].reverse(), loops[loops.length - 1]]
+  for (let i = 0; i < loops.length - 1; i++) {
+    for (let k = 0; k < segments; k++) {
+      const n = (k + 1) % segments
+      faces.push([loops[i][k], loops[i][n], loops[i + 1][n], loops[i + 1][k]])
+    }
+  }
+  return faces.map(f => ({ vertices: mirrorAt === undefined ? f : [...f].reverse() }))
+}
+
+// A press-in peg standing on its lid end: tight half, a step, then a looser half
+function pressPegRings(params: BoxParams, pockets: StackPockets): PegRing[] {
+  const tight = pockets.radius - params.stackPegClearance / 2
+  const loose = pockets.radius - STACK_SLIDE_CLEARANCE / 2
+  const half = pockets.depth - STACK_END_GAP
+  const c = STACK_PEG_CHAMFER
+  return [
+    { r: tight - c, z: 0 }, { r: tight, z: c }, { r: tight, z: half },
+    { r: loose, z: half }, { r: loose, z: 2 * half - c }, { r: loose - c, z: 2 * half },
+  ]
+}
+
+// Four loose press-in pegs in a row, standing on the bed (null for built-in pegs)
+export function generateStackPegs(params: BoxParams): any | null {
+  const pockets = stackPockets(params)
+  if (!pockets || params.stackPegStyle !== 'press') return null
+  const rings = pressPegRings(params, pockets)
+  const pitch = pockets.radius * 2 + 4
+  return { polygons: [0, 1, 2, 3].flatMap(i => pegSolid(rings, (i - 1.5) * pitch, 0)) }
+}
+
+// The press-in pegs seated in the lid, in the lid's print frame (outer face at
+// z = -wall, so they point down). For the preview only; never exported.
+export function generateInstalledPegs(params: BoxParams): any | null {
+  const pockets = stackPockets(params)
+  if (!pockets || params.stackPegStyle !== 'press') return null
+  const rings = pressPegRings(params, pockets)
+  const bottom = -params.wallThickness + pockets.depth // floor of the lid pocket
+  return { polygons: pockets.centres.flatMap(([x, y]) => pegSolid(rings, x, y, bottom)) }
+}
+
+// How far built-in pegs stick out of the lid's outer face (0 when there are none)
+export function builtinPegHeight(params: BoxParams): number {
+  const pockets = stackPockets(params)
+  return pockets && params.stackPegStyle === 'builtin' ? pockets.depth - 2 * STACK_END_GAP : 0
+}
+
+// Pegs that are part of the lid, rooted inside the cap so they fuse with it
+function builtinPegs(params: BoxParams, pockets: StackPockets): any {
+  const r = pockets.radius - STACK_SLIDE_CLEARANCE / 2
+  const face = -params.wallThickness
+  const root = Math.min(0.5, params.wallThickness / 2)
+  const tip = root + builtinPegHeight(params)
+  const rings = [
+    { r, z: 0 }, { r, z: tip - STACK_PEG_CHAMFER }, { r: r - STACK_PEG_CHAMFER, z: tip },
+  ]
+  return unionAll(pockets.centres.map(([x, y]) => asGeom3({ polygons: pegSolid(rings, x, y, face + root) })))
+}
+
 // Shift a box geometry (plain polygons or CSG geom3) along Z
 function shiftZ(g: any, dz: number): any {
   if (g && g.transforms) return translate([0, 0, dz], g)
@@ -187,11 +444,16 @@ function shiftZ(g: any, dz: number): any {
 }
 
 export function generateBox(params: BoxParams) {
-  if (!params.gridfinity) return generateBoxBody(params)
+  const foot = stackFoot(params)
+  if (!params.gridfinity && !foot) return generateBoxBody(params)
   // Total height includes the foot: the body is the same box, just shorter and
-  // lifted so the whole bin stays centred on the origin.
+  // lifted so the whole thing stays centred on the origin.
   const bh = bodyHeight(params)
-  const body = generateBoxBody({ ...params, height: bh, gridfinity: false })
+  const body = generateBoxBody({
+    ...params, height: bh, gridfinity: false, stackPockets: false,
+    // Holes in a floor with a stacking foot under it would lead nowhere
+    boxPatternFloor: params.boxPatternFloor && !foot,
+  })
   return shiftZ(body, (params.height - bh) / 2)
 }
 
@@ -451,9 +713,52 @@ function generateBoxBody(params: BoxParams) {
   }
   const fingerSlots = fingerSlotCutouts(params)
   if (fingerSlots) holeSolids.push(fingerSlots)
+  const pull = drawerPullCutter(params)
+  if (pull) holeSolids.push(pull)
+  const pockets = stackPockets(params)
+  if (pockets) holeSolids.push(stackPocketCutters(pockets, -h2))
   const holes = unionAll(holeSolids)
   if (holes) box = subtract(asGeom3(box), holes)
   return box
+}
+
+// ── Drawer finger pull ────────────────────────────────────────────────────────
+// A box that slides into a sleeve sits flush with the opening, so the grip is a
+// half-round notch in the top edge of the face that shows: the front wall
+// (axis 'z') or, for side-sliding drawers, the left wall (axis 'x'). A box under
+// a Top cover has none; that cover carries its own notches.
+const DRAWER_PULL_REACH = 8.013 // how far behind the wall dividers are cleared for the fingertip
+
+interface DrawerPull { axis: 'x' | 'z'; r: number; zBot: number }
+
+function drawerPull(params: BoxParams): DrawerPull | null {
+  const { includeLid, lidStyle, sleeveCutout, sleeveAxis, width, depth, height, wallThickness: wt } = params
+  if (!includeLid || lidStyle !== 'sleeve' || !sleeveCutout || sleeveAxis === 'height') return null
+  const axis = sleeveAxis === 'width' ? 'x' : 'z'
+  const face = axis === 'x' ? depth : width
+  const r = Math.min(face * 0.3, 10, face / 2 - wt - 0.5, height - wt - 2)
+  return r >= 2 ? { axis, r, zBot: height / 2 - r } : null
+}
+
+// The wall area (u = along the wall, v = height) that pattern holes must avoid
+function drawerPullRect(params: BoxParams, pull: DrawerPull): Rect2 {
+  return { x0: -pull.r - 1.5, x1: pull.r + 1.5, y0: pull.zBot - 1.5, y1: params.height / 2 + 1 }
+}
+
+function drawerPullCutter(params: BoxParams): any | null {
+  const pull = drawerPull(params)
+  if (!pull) return null
+  const { width, depth, height, wallThickness: wt } = params
+  const { axis, r, zBot } = pull
+  const across = axis === 'x' ? width : depth
+  // Through the wall (0.5 mm into the air outside) and on into the box, short of the far wall
+  const thickness = 0.5 + wt + Math.min(DRAWER_PULL_REACH, across - 2 * wt - 0.5)
+  const outer = -across / 2 - 0.5
+  const shape = extrudeLinear({ height: thickness }, polygon({ points: roundedSlotOutline(2 * r, zBot, height / 2 + 0.5, r) }))
+  // Same orientations as the finger slots
+  return axis === 'x'
+    ? translate([outer, 0, 0], rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], shape)))
+    : translate([0, outer + thickness, 0], rotate([Math.PI / 2, 0, 0], shape))
 }
 
 // ── Finger slots ──────────────────────────────────────────────────────────────
@@ -619,6 +924,8 @@ function patternShape2D(pattern: LidPattern, size: number, flipped = false): any
   switch (pattern) {
     case 'circles': return circle({ radius: r, segments: 20 })
     case 'squares': return rectangle({ size: [size, size] })
+    // Pointed top and bottom, so no flat roof to bridge. Exact mirrored coordinates, as for triangles
+    case 'honeycomb': return polygon({ points: [[0, size / Math.sqrt(3)], [-r, r / Math.sqrt(3)], [-r, -r / Math.sqrt(3)], [0, -size / Math.sqrt(3)], [r, -r / Math.sqrt(3)], [r, r / Math.sqrt(3)]] })
     case 'diamonds': return polygon({ points: [[r, 0], [0, r], [-r, 0], [0, -r]] })
     case 'hexagons': return circle({ radius: r, segments: 6 })
     case 'triangles': return flipped
@@ -631,7 +938,84 @@ function patternShape2D(pattern: LidPattern, size: number, flipped = false): any
 
 // Half extents of a hole's footprint (grid fitting + exclusion tests)
 function patternHalfExtents(pattern: LidPattern, size: number): [number, number] {
+  if (pattern === 'honeycomb') return [size / 2, size / Math.sqrt(3)]
   return pattern === 'slots' ? [size, size * 0.225] : [size / 2, size / 2]
+}
+
+// One hole: a repeated shape centred at (x, y), or, for diagonal lines, its own
+// outline in region coordinates with x = y = 0. `alt` flips a triangle.
+interface PatternHole { x: number; y: number; alt: boolean; outline?: [number, number][] }
+
+// Keep the part of a convex polygon where a·x + b·y ≤ c
+function clipHalfPlane(points: [number, number][], a: number, b: number, c: number): [number, number][] {
+  const out: [number, number][] = []
+  points.forEach((p, i) => {
+    const q = points[(i + 1) % points.length]
+    const dp = a * p[0] + b * p[1] - c, dq = a * q[0] + b * q[1] - c
+    if (dp <= 0) out.push(p)
+    if (dp * dq < 0) {
+      const t = dp / (dp - dq)
+      out.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])])
+    }
+  })
+  // A cut through a corner leaves repeated points
+  return out.filter((p, i) => {
+    const prev = out[(i + out.length - 1) % out.length]
+    return Math.hypot(p[0] - prev[0], p[1] - prev[1]) > 1e-4
+  })
+}
+
+/**
+ * 45° lines (half the cutout size wide, `spacing` apart) clipped to the region.
+ * Where a line would cross an exclusion it stops short and carries on after it.
+ */
+function diagonalLines(size: number, spacing: number, region: Rect2, exclusions: Rect2[]): PatternHole[] | null {
+  const { x0, x1, y0, y1 } = region
+  if (x1 <= x0 || y1 <= y0) return null
+  const width = size / 2
+  // Lines run along x + y rising with x − y fixed, so widths measured in x − y grow by √2
+  const band = width * Math.SQRT2
+  const pitch = (width + spacing) * Math.SQRT2
+  const corners = (r: Rect2): [number, number][] => [[r.x0, r.y0], [r.x1, r.y0], [r.x1, r.y1], [r.x0, r.y1]]
+  const inBand = (r: Rect2, from: number) => clipHalfPlane(clipHalfPlane(corners(r), -1, 1, -from), 1, -1, from + band)
+
+  const first = x0 - y1, last = x1 - y0
+  const count = Math.max(1, Math.floor((last - first - band) / pitch) + 1)
+  const start = (first + last - ((count - 1) * pitch + band)) / 2 // centred in the region
+
+  const holes: PatternHole[] = []
+  for (let i = 0; i < count; i++) {
+    const from = start + i * pitch
+    // Stretches of this line (measured as x + y) that are not excluded
+    let open: [number, number][] = [[x0 + y0, x1 + y1]]
+    for (const e of exclusions) {
+      const hit = inBand(e, from)
+      if (hit.length < 3) continue
+      const along = hit.map(([x, y]) => x + y)
+      const lo = Math.min(...along), hi = Math.max(...along)
+      open = open.flatMap(([a, b]): [number, number][] =>
+        hi <= a || lo >= b ? [[a, b]] : ([[a, lo], [hi, b]] as [number, number][]).filter(([u, v]) => v > u))
+    }
+    for (const [a, b] of open) {
+      const outline = clipHalfPlane(clipHalfPlane(inBand(region, from), -1, -1, -a), 1, 1, b)
+      if (outline.length < 3) continue
+      const area = outline.reduce((sum, p, k) => {
+        const q = outline[(k + 1) % outline.length]
+        return sum + (p[0] * q[1] - q[0] * p[1]) / 2
+      }, 0)
+      if (area >= width * width) holes.push({ x: 0, y: 0, alt: false, outline }) // skip crumbs
+    }
+  }
+  return holes.length ? holes : null
+}
+
+// The hole solid for each position, extruded `height` along +Z
+function holeMaker(pattern: LidPattern, size: number, height: number): (hole: PatternHole) => any {
+  const extrude = (shape: any) => extrudeLinear({ height }, shape)
+  if (pattern === 'diagonal') return (hole) => extrude(polygon({ points: hole.outline! }))
+  const prism = extrude(patternShape2D(pattern, size))
+  const flipped = pattern === 'triangles' ? extrude(patternShape2D(pattern, size, true)) : prism
+  return (hole) => hole.alt ? flipped : prism
 }
 
 /**
@@ -640,14 +1024,17 @@ function patternHalfExtents(pattern: LidPattern, size: number): [number, number]
  * maps these (u, v) coordinates into world space differently. Returns null
  * when the pattern is off or nothing fits. Rows are staggered by half a pitch
  * (except squares and slots); `alt` marks triangles that should point the
- * opposite way so they tessellate.
+ * opposite way so they tessellate. Honeycomb rows nest into each other so the
+ * walls between holes are `spacing` wide everywhere.
  */
 function patternGrid(
   pattern: LidPattern, size: number, spacing: number, region: Rect2, exclusions: Rect2[]
-): { x: number; y: number; alt: boolean }[] | null {
+): PatternHole[] | null {
+  if (pattern === 'diagonal') return diagonalLines(size, spacing, region, exclusions)
   const [hx, hy] = patternHalfExtents(pattern, size)
   let px = hx * 2 + spacing
   let py = hy * 2 + spacing
+  if (pattern === 'honeycomb') py = px * Math.sqrt(3) / 2
 
   const W = region.x1 - region.x0
   const D = region.y1 - region.y0
@@ -673,7 +1060,7 @@ function patternGrid(
   const startY = region.y0 + (D - gridD) / 2 + hy
 
   const stagger = pattern !== 'squares' && pattern !== 'slots'
-  const positions: { x: number; y: number; alt: boolean }[] = []
+  const positions: PatternHole[] = []
   for (let row = 0; row < ny; row++) {
     const y = startY + row * py
     const odd = row % 2 === 1
@@ -714,15 +1101,8 @@ function zExtrudedPatternHoles(
   const positions = patternGrid(pattern, size, spacing, region, exclusions)
   if (!positions) return null
 
-  const shape = patternShape2D(pattern, size)
-  if (!shape) return null
-  const h = zTo - zFrom
-  const prism = extrudeLinear({ height: h }, shape)
-  const prismAlt = pattern === 'triangles'
-    ? extrudeLinear({ height: h }, patternShape2D(pattern, size, true))
-    : prism
-
-  return unionAll(positions.map((p) => translate([p.x, p.y, zFrom], p.alt ? prismAlt : prism)))
+  const hole = holeMaker(pattern, size, zTo - zFrom)
+  return unionAll(positions.map((p) => translate([p.x, p.y, zFrom], hole(p))))
 }
 
 function patternPrisms(params: BoxParams, region: Rect2, zFrom: number, zTo: number, exclusions: Rect2[]): any | null {
@@ -761,14 +1141,8 @@ function boxWallHoles(params: BoxParams): any | null {
 
   const size = Math.max(2, params.boxPatternSize)
   const spacing = Math.max(1.5, params.boxPatternSpacing)
-  const shape = patternShape2D(boxPattern, size)
-  if (!shape) return null
-
   const h = wt + 1 // through-thickness, overshooting both faces slightly
-  const prism = extrudeLinear({ height: h }, shape)
-  const prismAlt = boxPattern === 'triangles'
-    ? extrudeLinear({ height: h }, patternShape2D(boxPattern, size, true))
-    : prism
+  const hole = holeMaker(boxPattern, size, h)
 
   const solids: any[] = []
 
@@ -780,22 +1154,27 @@ function boxWallHoles(params: BoxParams): any | null {
   const fbExclusions = params.fingerSlotWalls ? slotRects(fingerSlotLayouts(params, 'z')) : []
   const lrExclusions = params.fingerSlotWalls ? slotRects(fingerSlotLayouts(params, 'x')) : []
 
-  // Front & back walls: u = X, v = Z, extrusion punches through Y
+  // The drawer pull takes a bite out of one wall only
+  const pull = drawerPull(params)
+  const pullRects = (axis: 'x' | 'z'): Rect2[] => pull?.axis === axis ? [drawerPullRect(params, pull)] : []
+
+  // Front & back walls: u = X, v = Z, extrusion punches through Y.
+  // rotate 90° about X: (x,y,z) -> (x, -z, y) — z (extrusion) becomes -Y, y (shape) stays as Z
+  const upright = (p: PatternHole) => rotate([Math.PI / 2, 0, 0], hole(p))
+  // compound rotate: (x,y,z) -> (z,x,y) — z (extrusion) becomes X, x/y (shape) become Y/Z
+  const sideways = (p: PatternHole) => rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], hole(p)))
   const fbRegion: Rect2 = { x0: -w2 + marginH, x1: w2 - marginH, y0: zBot, y1: zTop }
   const fbPositions = patternGrid(boxPattern, size, spacing, fbRegion, fbExclusions)
-  if (fbPositions) {
-    // rotate 90° about X: (x,y,z) -> (x, -z, y) — z (extrusion) becomes Y, y (shape) stays as Z
-    const fPrism = rotate([Math.PI / 2, 0, 0], prism)
-    const fPrismAlt = rotate([Math.PI / 2, 0, 0], prismAlt)
-    for (const p of fbPositions) {
-      solids.push(translate([p.x, -d2 - 0.5 + h, p.y], p.alt ? fPrismAlt : fPrism))
+  const frontPositions = patternGrid(boxPattern, size, spacing, fbRegion, [...fbExclusions, ...pullRects('z')])
+  if (frontPositions) {
+    for (const p of frontPositions) {
+      solids.push(translate([p.x, -d2 - 0.5 + h, p.y], upright(p)))
     }
+  }
+  if (fbPositions) {
     if (!hinged) {
-      // rotate -90° about X: (x,y,z) -> (x, z, -y)
-      const bPrism = rotate([-Math.PI / 2, 0, 0], prism)
-      const bPrismAlt = rotate([-Math.PI / 2, 0, 0], prismAlt)
       for (const p of fbPositions) {
-        solids.push(translate([p.x, d2 + 0.5 - h, p.y], p.alt ? bPrismAlt : bPrism))
+        solids.push(translate([p.x, d2 + 0.5, p.y], upright(p)))
       }
     }
   }
@@ -803,14 +1182,14 @@ function boxWallHoles(params: BoxParams): any | null {
   // Left & right walls: u = Y, v = Z, extrusion punches through X
   const lrRegion: Rect2 = { x0: -d2 + marginH, x1: d2 - marginH, y0: zBot, y1: zTop }
   const lrPositions = patternGrid(boxPattern, size, spacing, lrRegion, lrExclusions)
-  if (lrPositions) {
-    // compound rotate: (x,y,z) -> (z,x,y) — z (extrusion) becomes X, x/y (shape) become Y/Z
-    const sPrism = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], prism))
-    const sPrismAlt = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], prismAlt))
+  const leftPositions = patternGrid(boxPattern, size, spacing, lrRegion, [...lrExclusions, ...pullRects('x')])
+  if (leftPositions) {
     const iw2 = w2 - wt
-    for (const p of lrPositions) {
-      solids.push(translate([-w2 - 0.5, p.x, p.y], p.alt ? sPrismAlt : sPrism)) // left
-      solids.push(translate([iw2 - 0.5, p.x, p.y], p.alt ? sPrismAlt : sPrism)) // right
+    for (const p of leftPositions) {
+      solids.push(translate([-w2 - 0.5, p.x, p.y], sideways(p))) // left
+    }
+    for (const p of lrPositions ?? []) {
+      solids.push(translate([iw2 - 0.5, p.x, p.y], sideways(p))) // right
     }
   }
 
@@ -843,14 +1222,8 @@ function boxDividerHoles(params: BoxParams): any | null {
 
   const size = Math.max(2, params.boxPatternSize)
   const spacing = Math.max(1.5, params.boxPatternSpacing)
-  const shape = patternShape2D(boxPattern, size)
-  if (!shape) return null
-
   const h = dt + 1 // through-thickness, overshooting both faces slightly
-  const prism = extrudeLinear({ height: h }, shape)
-  const prismAlt = boxPattern === 'triangles'
-    ? extrudeLinear({ height: h }, patternShape2D(boxPattern, size, true))
-    : prism
+  const hole = holeMaker(boxPattern, size, h)
 
   const xs = [...divisionsX].sort((a, b) => a - b).map(p => -iw2 + (p / 100) * iw)
   const ys = [...divisionsZ].sort((a, b) => a - b).map(p => -id2 + (p / 100) * id)
@@ -862,18 +1235,31 @@ function boxDividerHoles(params: BoxParams): any | null {
   const crossing = (centres: number[]): Rect2[] =>
     centres.map(c => ({ x0: c - dt / 2 - crossGap, x1: c + dt / 2 + crossGap, y0: zBot - 1, y1: zTop + 1 }))
 
+  // The drawer pull also cuts whatever divider stands right behind its wall
+  const pull = drawerPull(params)
+  const pullRects = (axis: 'x' | 'z'): Rect2[] => {
+    if (!pull) return []
+    const top = { y0: pull.zBot - 1.5, y1: h2 + 1 }
+    const reach = DRAWER_PULL_REACH + 1.5
+    // Dividers running into the pulled wall lose their near end; parallel ones their middle
+    if (pull.axis !== axis) {
+      const start = pull.axis === 'z' ? -id2 : -iw2
+      return [{ x0: start - 1, x1: start + reach, ...top }]
+    }
+    return [drawerPullRect(params, pull)]
+  }
+
   const solids: any[] = []
 
   // X dividers: u = Y, v = Z, extrusion punches through X
   if (xs.length > 0) {
     const region: Rect2 = { x0: -id2 + margin, x1: id2 - margin, y0: zBot, y1: zTop }
-    const positions = patternGrid(boxPattern, size, spacing, region, [...crossing(ys), ...notchRects(fingerSlotLayouts(params, 'x'))])
+    const positions = patternGrid(boxPattern, size, spacing, region, [...crossing(ys), ...notchRects(fingerSlotLayouts(params, 'x')), ...pullRects('x')])
     if (positions) {
       // compound rotate: (x,y,z) -> (z,x,y) — z (extrusion) becomes X, x/y (shape) become Y/Z
-      const sPrism = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], prism))
-      const sPrismAlt = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], prismAlt))
+      const prisms = positions.map(p => rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], hole(p))))
       for (const x of xs) {
-        for (const p of positions) solids.push(translate([x - dt / 2 - 0.5, p.x, p.y], p.alt ? sPrismAlt : sPrism))
+        positions.forEach((p, i) => solids.push(translate([x - dt / 2 - 0.5, p.x, p.y], prisms[i])))
       }
     }
   }
@@ -881,13 +1267,12 @@ function boxDividerHoles(params: BoxParams): any | null {
   // Z dividers: u = X, v = Z, extrusion punches through Y
   if (ys.length > 0) {
     const region: Rect2 = { x0: -iw2 + margin, x1: iw2 - margin, y0: zBot, y1: zTop }
-    const positions = patternGrid(boxPattern, size, spacing, region, [...crossing(xs), ...notchRects(fingerSlotLayouts(params, 'z'))])
+    const positions = patternGrid(boxPattern, size, spacing, region, [...crossing(xs), ...notchRects(fingerSlotLayouts(params, 'z')), ...pullRects('z')])
     if (positions) {
       // rotate 90° about X: (x,y,z) -> (x, -z, y) — z (extrusion) becomes -Y, y (shape) stays as Z
-      const fPrism = rotate([Math.PI / 2, 0, 0], prism)
-      const fPrismAlt = rotate([Math.PI / 2, 0, 0], prismAlt)
+      const prisms = positions.map(p => rotate([Math.PI / 2, 0, 0], hole(p)))
       for (const y of ys) {
-        for (const p of positions) solids.push(translate([p.x, y - dt / 2 - 0.5 + h, p.y], p.alt ? fPrismAlt : fPrism))
+        positions.forEach((p, i) => solids.push(translate([p.x, y - dt / 2 - 0.5 + h, p.y], prisms[i])))
       }
     }
   }
@@ -913,7 +1298,7 @@ function boxFloorHoles(params: BoxParams): any | null {
 
   const region: Rect2 = { x0: -iw2 + margin, x1: iw2 - margin, y0: -id2 + margin, y1: id2 - margin }
 
-  const exclusions: Rect2[] = []
+  const exclusions: Rect2[] = stackExclusions(params)
   for (const pct of divisionsX) {
     const x = -iw2 + (pct / 100) * (2 * iw2)
     exclusions.push({ x0: x - dt / 2 - margin, x1: x + dt / 2 + margin, y0: -id2 - 1, y1: id2 + 1 })
@@ -966,7 +1351,7 @@ function lidPatternHoles(params: BoxParams, textGeometry?: any): any | null {
     region = { x0: -ix, x1: ix, y0: -iy, y1: iy }
   }
 
-  const exclusions: Rect2[] = []
+  const exclusions: Rect2[] = stackExclusions(params)
   if (textGeometry) {
     // Lid text is mirrored in X (it reads through the flip)
     exclusions.push(boundsRect(textGeometry, 1.5, true))
@@ -1010,6 +1395,13 @@ export function generateLid(params: BoxParams, textGeometry?: any) {
   if (params.lidPattern !== 'none') {
     const holes = lidPatternHoles(params, textGeometry)
     if (holes) lid = subtract(asGeom3(lid), holes)
+  }
+  // The lid's outer face is at z = -wall in its print frame
+  const pockets = stackPockets(params)
+  if (pockets) {
+    lid = params.stackPegStyle === 'builtin'
+      ? union(asGeom3(lid), builtinPegs(params, pockets))
+      : subtract(asGeom3(lid), stackPocketCutters(pockets, -params.wallThickness))
   }
   return lid
 }
@@ -1382,8 +1774,9 @@ function generateLidCSG(params: BoxParams, textGeometry: any) {
 //   inner cavity: (width + 2·tol) × (depth + tol) × (height + 2·tol)
 //   outer shell:  inner + wallThickness on every closed side
 //
-// Optional finger cutout: semicircular notches through the top and bottom walls
-// at the opening, so the box can be pinched and pulled out even when heavy.
+// Drawers (front or side opening) carry their finger grip on the box itself (see
+// drawerPull). Only the Top cover, optionally, has semicircular notches through
+// its front and back walls at the opening, so the box under it can be pinched.
 
 // Height of the bin the top-sliding cover cannot reach: the baseplate it sits in
 export function sleeveSeatHeight(params: BoxParams): number {
@@ -1402,6 +1795,20 @@ function sleeveCoverDepth(params: BoxParams): number {
   return c > 0 ? Math.min(c, max) : max
 }
 
+export const MAX_DRAWERS = 5
+
+// Boxes held by one sleeve. A cover that slides down from the top only takes one.
+export function drawerCount(params: BoxParams): number {
+  if (!params.includeLid || params.lidStyle !== 'sleeve' || params.sleeveAxis === 'height') return 1
+  const n = Math.round(Number(params.sleeveDrawers))
+  return Number.isFinite(n) ? Math.min(Math.max(n, 1), MAX_DRAWERS) : 1
+}
+
+// Vertical distance from one drawer to the one above: its cavity plus a shelf
+export function drawerPitch(params: BoxParams): number {
+  return params.height + 2 * params.sleeveTolerance + params.wallThickness
+}
+
 // The sleeve is always built in a canonical frame (open at -Y, closed back at
 // +Y, label face +Z) and then rotated so its opening faces the chosen side.
 // canon* helpers give the box's size along the canonical axes and the sleeve's
@@ -1414,7 +1821,8 @@ function sleeveCanon(params: BoxParams): { w: number; d: number; h: number } {
   const [bw, bd, bh] = o === 'height' ? [width, sleeveCoverDepth(params), depth]
     : o === 'width' ? [depth, width, height]
     : [width, depth, height]
-  return { w: bw + 2 * tol + 2 * wt, d: bd + tol + wt, h: bh + 2 * tol + 2 * wt }
+  const n = drawerCount(params)
+  return { w: bw + 2 * tol + 2 * wt, d: bd + tol + wt, h: n * (bh + 2 * tol) + (n + 1) * wt }
 }
 
 // Canonical → world rotation for each opening. [x, y, z] → world [x, y, z]
@@ -1442,13 +1850,15 @@ export function sleeveLabelDims(params: BoxParams): { w: number; d: number } {
 }
 
 // Where the sleeve's centre sits relative to the box centre with the box slid
-// fully in (box against the closed end, tolerance gap at rest)
+// fully in (box against the closed end, tolerance gap at rest). With several
+// drawers the reference box is the bottom one.
 export function sleeveInPlaceOffset(params: BoxParams): [number, number, number] {
   // Box top (or back) meets the closed end plus the rest gap; the sleeve's own
   // canonical depth tells how far its centre sits from the box centre.
   const { wallThickness: wt, sleeveTolerance: tol, sleeveAxis: o } = params
   const boxAlongY = o === 'height' ? params.height : o === 'width' ? params.width : params.depth
-  return sleeveToWorld(o, [0, boxAlongY / 2 + tol + wt - sleeveCanon(params).d / 2, 0])
+  const aboveBox = (drawerCount(params) - 1) * drawerPitch(params) / 2
+  return sleeveToWorld(o, [0, boxAlongY / 2 + tol + wt - sleeveCanon(params).d / 2, aboveBox])
 }
 
 /**
@@ -1468,67 +1878,65 @@ function sleeveWallHoles(params: BoxParams, backExclusions: Rect2[] = []): any |
   const w2 = outerW / 2, d2 = outerD / 2, h2 = outerH / 2
   const innerW = outerW - 2 * wt
 
-  const marginV = wt + 2 // clear of the top/bottom plates
-  const zTop = h2 - marginV
-  const zBot = -h2 + marginV
-  if (zTop <= zBot) return null
+  // One vertical band per drawer cavity, clear of the plates and shelves
+  const n = drawerCount(params)
+  const cavityH = (outerH - (n + 1) * wt) / n
+  const bands = Array.from({ length: n }, (_, i) => {
+    const floor = -h2 + wt + i * (cavityH + wt)
+    return { zBot: floor + 2, zTop: floor + cavityH - 2 }
+  })
+  if (bands[0].zTop <= bands[0].zBot) return null
 
   const size = Math.max(2, lidPatternSize)
   const spacing = Math.max(1.5, lidPatternSpacing)
-  const shape = patternShape2D(lidPattern, size)
-  if (!shape) return null
-
   const h = wt + 1 // through-thickness, overshooting both faces slightly
-  const prism = extrudeLinear({ height: h }, shape)
-  const prismAlt = lidPattern === 'triangles'
-    ? extrudeLinear({ height: h }, patternShape2D(lidPattern, size, true))
-    : prism
+  const hole = holeMaker(lidPattern, size, h)
 
   const solids: any[] = []
 
   // Left & right walls: u = Y (depth), v = Z, extrusion punches through X
-  const lrRegion: Rect2 = { x0: -d2 + 4, x1: d2 - 4, y0: zBot, y1: zTop }
-  const lrPositions = patternGrid(lidPattern, size, spacing, lrRegion, [])
-  if (lrPositions) {
+  const lrPositions = bands.flatMap(({ zBot, zTop }) =>
+    patternGrid(lidPattern, size, spacing, { x0: -d2 + 4, x1: d2 - 4, y0: zBot, y1: zTop }, []) ?? [])
+  if (lrPositions.length) {
     // compound rotate: (x,y,z) -> (z,x,y) — z (extrusion) becomes X, x/y (shape) become Y/Z
-    const sPrism = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], prism))
-    const sPrismAlt = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], prismAlt))
     const iw2 = w2 - wt
     for (const p of lrPositions) {
-      solids.push(translate([-w2 - 0.5, p.x, p.y], p.alt ? sPrismAlt : sPrism)) // left
-      solids.push(translate([iw2 - 0.5, p.x, p.y], p.alt ? sPrismAlt : sPrism)) // right
+      const prism = rotate([0, Math.PI / 2, 0], rotate([0, 0, Math.PI / 2], hole(p)))
+      solids.push(translate([-w2 - 0.5, p.x, p.y], prism)) // left
+      solids.push(translate([iw2 - 0.5, p.x, p.y], prism)) // right
     }
   }
 
   // Back wall: u = X, v = Z, extrusion punches through Y
-  const backRegion: Rect2 = { x0: -(innerW / 2 - 1.5), x1: innerW / 2 - 1.5, y0: zBot, y1: zTop }
-  const backPositions = patternGrid(lidPattern, size, spacing, backRegion, backExclusions)
-  if (backPositions) {
-    // rotate -90° about X: (x,y,z) -> (x, z, -y)
-    const bPrism = rotate([-Math.PI / 2, 0, 0], prism)
-    const bPrismAlt = rotate([-Math.PI / 2, 0, 0], prismAlt)
+  const backPositions = bands.flatMap(({ zBot, zTop }) =>
+    patternGrid(lidPattern, size, spacing, { x0: -(innerW / 2 - 1.5), x1: innerW / 2 - 1.5, y0: zBot, y1: zTop }, backExclusions) ?? [])
+  if (backPositions.length) {
+    // rotate 90° about X: (x,y,z) -> (x, -z, y), so the shape keeps its way up
     for (const p of backPositions) {
-      solids.push(translate([p.x, d2 + 0.5 - h, p.y], p.alt ? bPrismAlt : bPrism))
+      solids.push(translate([p.x, d2 + 0.5, p.y], rotate([Math.PI / 2, 0, 0], hole(p))))
     }
   }
 
   return unionAll(solids)
 }
 
-// Finger notch radius: capped so the notch never eats through the closed back wall
-// of a shallow cover (0 = no room for a notch)
-function sleeveNotchRadius(boxWidth: number, outerD: number, wt: number): number {
+// Finger notch radius of a Top cover: capped so the notch never eats through the
+// closed end of a shallow one (0 = no notch)
+function sleeveNotchRadius(params: BoxParams, boxWidth: number, outerD: number): number {
+  if (!params.sleeveCutout || params.sleeveAxis !== 'height') return 0
+  const wt = params.wallThickness
   const r = Math.min(boxWidth * 0.3, 10, outerD - wt - 2)
   return r >= 2 ? r : 0
 }
 
 export function generateSleeve(params: BoxParams, rawText?: any): any {
-  const { wallThickness: wt, sleeveTolerance: tol, sleeveCutout, lidTextStyle, lidTextDepth } = params
+  const { wallThickness: wt, sleeveTolerance: tol, lidTextStyle, lidTextDepth } = params
   const axis: SleeveAxis = SLEEVE_AXES.includes(params.sleeveAxis) ? params.sleeveAxis : 'depth'
   params = { ...params, sleeveAxis: axis }
   const { w: outerW, d: outerD, h: outerH } = sleeveCanon(params)
   const innerW = outerW - 2 * wt
-  const innerH = outerH - 2 * wt
+  const drawers = drawerCount(params)
+  const cavityH = (outerH - (drawers + 1) * wt) / drawers
   const width = innerW - 2 * tol // box size along the canonical X axis
   const cavityD = outerD - wt     // from front opening to inside of back wall
 
@@ -1552,14 +1960,18 @@ export function generateSleeve(params: BoxParams, rawText?: any): any {
 
   let sleeve: any = cuboid({ size: [outerW, outerD, outerH] })
 
-  // Cavity, extended 1 mm past the front face so the front is fully open
-  const cavity = cuboid({ size: [innerW, cavityD + 1, innerH] })
-  sleeve = subtract(sleeve, translate([0, -(wt + 1) / 2, 0], cavity))
+  // One cavity per drawer, extended 1 mm past the front face so the front is
+  // fully open; the material left between them forms the shelves
+  const cavity = cuboid({ size: [innerW, cavityD + 1, cavityH] })
+  for (let i = 0; i < drawers; i++) {
+    const z = -outerH / 2 + wt + cavityH / 2 + i * (cavityH + wt)
+    sleeve = subtract(sleeve, translate([0, -(wt + 1) / 2, z], cavity))
+  }
 
-  if (sleeveCutout && sleeveNotchRadius(width, outerD, wt) > 0) {
+  const notchR = sleeveNotchRadius(params, width, outerD)
+  if (notchR > 0) {
     // Vertical cylinder centered on the front face: leaves matching semicircular
     // notches in the top and bottom walls (pinch grip, works in any orientation).
-    const notchR = sleeveNotchRadius(width, outerD, wt)
     const notch = cylinder({ radius: notchR, height: outerH + 2, segments: 48 })
     sleeve = subtract(sleeve, translate([0, -outerD / 2, 0], notch))
   }
@@ -1587,8 +1999,7 @@ export function generateSleeve(params: BoxParams, rawText?: any): any {
   // the back wall, the sides, the finger notch, and the text.
   if (params.lidPattern !== 'none') {
     const exclusions: Rect2[] = []
-    if (sleeveCutout && sleeveNotchRadius(width, outerD, wt) > 0) {
-      const notchR = sleeveNotchRadius(width, outerD, wt)
+    if (notchR > 0) {
       exclusions.push({ x0: -notchR - 1.5, x1: notchR + 1.5, y0: -outerD / 2 - 1, y1: -outerD / 2 + notchR + 1.5 })
     }
     if (textGeometry && !textOnBack) {
@@ -1600,7 +2011,14 @@ export function generateSleeve(params: BoxParams, rawText?: any): any {
       y0: -outerD / 2 + 4,
       y1: outerD / 2 - wt - 1.5,
     }
-    const plateHoles = patternPrisms(params, region, -outerH / 2 - 0.5, outerH / 2 + 0.5, exclusions)
+    // A single drawer punches straight through both plates; with shelves in
+    // between, each plate is cut on its own so the shelves stay solid
+    const h2 = outerH / 2
+    const plateHoles = drawers === 1
+      ? patternPrisms(params, region, -h2 - 0.5, h2 + 0.5, exclusions)
+      : unionAll([[-h2 - 0.5, -h2 + wt + 0.5], [h2 - wt - 0.5, h2 + 0.5]]
+          .map(([from, to]) => patternPrisms(params, region, from, to, exclusions))
+          .filter(Boolean))
     const wallHoles = sleeveWallHoles(params, backTextRect)
     const holes = plateHoles && wallHoles ? union(plateHoles, wallHoles) : plateHoles || wallHoles
     if (holes) sleeve = subtract(sleeve, holes)

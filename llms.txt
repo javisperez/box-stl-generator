@@ -37,6 +37,13 @@ library) and converted to a THREE.BufferGeometry only at the last step for displ
   manifold output. `sleeveOuterDims` computes the sleeve's outer footprint.
   Also holds the finger-slot cutters (square or U-shaped), the cutout-pattern
   holes for walls, dividers and floor, `dividerHeightMm`, and `hasHinge`.
+  Stacking: `stackPockets` / `generateStackPegs` (blind pockets in the box floor;
+  lid pegs are press-in by default because the face-down lid prints on the bed,
+  built-in pegs are optional and need supports), `generateStackFoot` (one-lid
+  stacking, `stackMethod: 'foot'`: a separate notched 55°-flare plug shell under
+  the box, counted in the total height via `bodyHeight`) and `drawerCount` /
+  `drawerPitch` for a sleeve holding several boxes. A sliding drawer's finger
+  grip is cut into the box (`drawerPull`); only a Top cover notches the sleeve.
 - **src/utils/textGenerator.ts** — turns a text/emoji string into jscad geometry
   (`textToJscadGeometry`) for engraving/embossing onto the lid.
 - **src/utils/stlExporter.ts** — `exportJscadToSTL` / `exportMultipleJscadToSTL`

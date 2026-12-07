@@ -4,6 +4,57 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 with date-based entries since the project has no version releases.
 
+## 2026-12-07
+
+### Added
+- **Two new cutout patterns**, for the box walls, dividers and floor and for the
+  lid and sleeve. **Honeycomb** nests pointed-top hexagons so the walls between
+  them are the same width everywhere (the older **Hexagons** is unchanged).
+  **Diagonal lines** cuts 45° stripes, half the cutout size wide, across the
+  whole panel; they stop short of finger slots, the drawer pull and text.
+
+### Changed
+- **The drawer's finger cutout is now on the box, not the sleeve**, so drawers are
+  easy to pull out. It is a half-round notch (up to 20 mm wide) in the top edge of
+  the face that shows: the front for a front-sliding drawer, the left side for a
+  side-sliding one. Dividers right behind it are cleared too, and wall and divider
+  cutouts keep clear of it. The sleeve opening is now plain. This also applies to
+  saved projects that had the cutout on, so reprint the box to get the grip. A
+  **Top** cover keeps its notches in the cover, as before.
+
+## 2026-11-30
+
+### Added
+- **One-lid stacking.** In the **Stacking** group, **One lid on top** (next to **A
+  lid on each**) puts a foot under the box that drops into the open box below, so
+  only the top box needs a lid. The foot is a short plug with a flare that rests
+  on the inner edge of the rim below (leaving a V-shaped shadow line) and prints
+  upright without supports: every underside is 55° or steeper, so slicers that add
+  support at 45° leave it alone. The box height includes it (5.3 mm at 2 mm walls
+  and the default clearance); in Interior dimension mode the outer height grows
+  instead. It is notched, with pointed roofs, for dividers that reach it, so boxes with dividers need the same layout, facing
+  the same way. The floor takes no cutouts. **Foot clearance** (default 0.3 mm)
+  sets the fit, and preview in place shows two boxes with the lid on top. Cap lid
+  only. The fit is **untested on real prints**.
+- **Multi-drawer sleeves.** A new **Drawers** slider (1–5) makes one sleeve hold
+  several boxes stacked vertically, separated by shelves one wall thick. Print that
+  many copies of the same box. Available when the sleeve slides through the front
+  or the sides (not Top). The side and back cutouts are laid out per drawer, the
+  shelves stay solid, and the finger cutout reaches every drawer. Stand the sleeve
+  on its closed end to print the shelves without supports (the STL is not rotated
+  for you).
+- **Stacking boxes on their lids.** A new **Stacking** group (lid and hinged lid)
+  puts four pegs on the lid that drop into corner pockets in the floor of the box
+  above, with a choice of peg style. **Press-in pegs** (default): the lid gets
+  pockets too, and stepped pegs (new **Pegs** part, also in Export all) push into
+  them, tight in the lid and loose above, with an adjustable lid clearance; no
+  supports, and magnets can go in the pockets instead. **Built-in pegs**: part of
+  the lid, which then needs supports under its top face. Pocket diameter is
+  adjustable (default 6.2 mm); depth is the wall thickness minus 0.6 mm, up to
+  2.1 mm, so 2 mm magnets need walls of 2.7 mm or more. Cutout patterns keep clear
+  of the corners. Not available for sleeves, open boxes or Gridfinity bins. Peg and
+  magnet fit is **untested on real prints**.
+
 ## 2026-11-19
 
 ### Added

@@ -1,4 +1,4 @@
-import { BoxParams, applyGridfinity, clampDivisionThickness, LID_PATTERNS, SLEEVE_AXES } from './boxGenerator'
+import { BoxParams, applyGridfinity, clampDivisionThickness, LID_PATTERNS, SLEEVE_AXES, MAX_DRAWERS } from './boxGenerator'
 import type { FilamentType } from './filament'
 import type { ViewMode } from './boxLayout'
 
@@ -47,6 +47,13 @@ export const DEFAULTS: BoxParams = {
   sleeveAxis: 'depth' as const,
   sleeveCoverHeight: 0,
   hingeInsertDepth: 0,
+  sleeveDrawers: 1,
+  stackPockets: false,
+  stackMethod: 'pegs' as const,
+  stackFootClearance: 0.3,
+  stackPocketDiameter: 6.2,
+  stackPegStyle: 'press' as const,
+  stackPegClearance: 0.1,
   gridfinity: false,
   gridX: 2,
   gridY: 2,
@@ -117,6 +124,15 @@ export function normalizeParams(raw: unknown): BoxParams {
   if (!SLEEVE_AXES.includes(p.sleeveAxis)) p.sleeveAxis = 'depth'
   p.sleeveCoverHeight = Number.isFinite(p.sleeveCoverHeight) ? Math.max(0, p.sleeveCoverHeight) : 0
   p.hingeInsertDepth = Math.min(Math.max(Number(p.hingeInsertDepth) || 0, 0), 20)
+  p.sleeveDrawers = Math.min(Math.max(Math.round(Number(p.sleeveDrawers)) || 1, 1), MAX_DRAWERS)
+  p.stackPockets = p.stackPockets === true
+  p.stackPocketDiameter = Math.min(Math.max(Number(p.stackPocketDiameter) || 6.2, 4), 10)
+  if (p.stackPegStyle !== 'builtin') p.stackPegStyle = 'press'
+  if (p.stackMethod !== 'foot') p.stackMethod = 'pegs'
+  const footGap = Number(p.stackFootClearance)
+  p.stackFootClearance = Number.isFinite(footGap) ? Math.min(Math.max(footGap, 0.1), 0.8) : 0.3
+  const grip = Number(p.stackPegClearance)
+  p.stackPegClearance = Number.isFinite(grip) ? Math.min(Math.max(grip, 0), 0.3) : 0.1
   if (p.dimensionMode !== 'interior') p.dimensionMode = 'exterior'
   p.interiorTolerance = Math.min(Math.max(Number(p.interiorTolerance) || 0, 0), 20)
   if (![0, 90, 180, 270].includes(p.lidTextRotation)) p.lidTextRotation = 0
